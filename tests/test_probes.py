@@ -153,21 +153,11 @@ def test_a_blind_rubric_is_not_printed_as_zero_percent_evadable(tmp_path):
 
 def test_a_bundle_with_zero_classes_is_refused_everywhere(tmp_path):
     """0/0 is vacuously consistent and reads as a clean sheet."""
+    from bundlekit import forge, issue
     from deadcheck.recompute import check
-    d = tmp_path / "c"
-    d.mkdir()
-    aj = {"rubric_id": "r", "specimen_set_id": "s", "material_sha": "x",
-          "classes": [], "checkpoints": [], "residual": [],
-          "calibration": {"floor": 0, "difficulty": 1, "best_probe": "coin",
-                          "cheap_classes": [], "probes": []}}
-    (d / "assay.json").write_text(json.dumps(aj))
-    man = {"vac_version": "0.2",
-           "evidence": [{"path": "assay.json",
-                         "sha256": hashlib.sha256((d / "assay.json").read_bytes()).hexdigest()}],
-           "results": {"summary": {"assay": {}},
-                       "checks": [{"expect": {"classes": 0, "covered": 0, "residual": 0,
-                                              "checkpoints": 0, "decoration": 0}}]}}
-    (d / "vac.json").write_text(json.dumps(man))
+    rub = Rubric("r", [Checkpoint("cp", defect_classes(R), lambda t: "wholly" in t)])
+    d, repo = issue(tmp_path, rub, _mat())
+    forge(d, repo, lambda aj: aj.__setitem__("classes", []))
     row, reasons = verify(d)
     assert row is None and any("measured nothing" in r for r in reasons)
     code, report = check(d)
@@ -221,23 +211,27 @@ def test_the_same_bundle_cannot_be_listed_twice(tmp_path):
         build([d, d])
 
 
-def test_recompute_rejects_counts_that_are_not_counts():
-    from deadcheck.recompute import recompute
-    bad = recompute({"checkpoints": [{"checkpoint_id": "cp", "detection": [5, 3],
-                                      "false_alarms": [0, 4], "separation": 1.6667,
-                                      "decoration": False, "untested": False}],
-                     "classes": [], "residual": []})
-    assert any("not a count" in b for b in bad)
+def _honest_aj(tmp_path):
+    from bundlekit import issue, load_aj
+    rub = Rubric("r", [Checkpoint("cp", defect_classes(R), lambda t: "wholly" in t)])
+    d, _ = issue(tmp_path, rub, _mat())
+    return load_aj(d)
 
 
-def test_recompute_rejects_a_covered_class_with_no_detections():
+def test_recompute_rejects_counts_that_are_not_counts(tmp_path):
     from deadcheck.recompute import recompute
-    bad = recompute({"checkpoints": [],
-                     "classes": [{"defect_class": R, "covered": True, "claimed": True,
-                                  "covering_checkpoints": ["cp"], "best_separation": 0.0,
-                                  "best_hits": 0, "n_specimens": 4}],
-                     "residual": []})
-    assert any("zero detections" in b for b in bad)
+    aj = _honest_aj(tmp_path)
+    aj["checkpoints"][0]["detection"] = [5, 3]
+    bad = recompute(aj)
+    assert any("0 <= hits <= n" in b for b in bad)
+
+
+def test_recompute_rejects_a_covered_class_with_no_detections(tmp_path):
+    from deadcheck.recompute import recompute
+    aj = _honest_aj(tmp_path)
+    aj["classes"][0]["claimers"][0]["hits"] = 0
+    bad = recompute(aj)
+    assert any("counts and policy give False" in b for b in bad)
 
 
 # --------------------------------------------------------------- round four
@@ -281,7 +275,7 @@ def test_a_check_whose_artifact_is_not_the_summarised_one_is_rejected(tmp_path):
     man["results"]["checks"][0]["artifact"] = "other.json"
     (d / "vac.json").write_text(json.dumps(man))
     row, reasons = verify(d)
-    assert row is None and any("not a projection this registry recomputes" in r for r in reasons)
+    assert row is None and any("do not follow from assay.json" in r for r in reasons)
 
 
 # --------------------------------------------------------------- round five
@@ -319,24 +313,15 @@ def test_duplicate_evasion_ids_are_refused():
 
 def test_a_refusal_for_zero_classes_keeps_reasons_already_found(tmp_path):
     """The early return dropped collected reasons, so a bundle that both
-    escaped its directory and measured nothing reported only the second."""
-    d = tmp_path / "cert"
-    d.mkdir()
-    (tmp_path / "outside.txt").write_text("x")
-    (d / "assay.json").write_text(json.dumps({
-        "rubric_id": "r", "specimen_set_id": "s", "material_sha": "x",
-        "classes": [], "checkpoints": [], "residual": [],
-        "calibration": {"floor": 0, "difficulty": 1, "best_probe": "coin",
-                        "cheap_classes": [], "probes": []}}))
-    man = {"vac_version": "0.2",
-           "evidence": [{"path": "../outside.txt", "sha256": hashlib.sha256(b"x").hexdigest()},
-                        {"path": "assay.json",
-                         "sha256": hashlib.sha256((d / "assay.json").read_bytes()).hexdigest()}],
-           "results": {"summary": {"assay": {}}, "checks": [{"artifact": "assay.json", "expect": {"classes": 0}}]}}
-    (d / "vac.json").write_text(json.dumps(man))
+    carried a stray file and measured nothing reported only the second."""
+    from bundlekit import forge, issue
+    rub = Rubric("r", [Checkpoint("cp", defect_classes(R), lambda t: "wholly" in t)])
+    d, repo = issue(tmp_path, rub, _mat())
+    forge(d, repo, lambda aj: aj.__setitem__("classes", []))
+    (d / "outside.txt").write_text("x")
     row, reasons = verify(d)
     assert row is None
-    assert any("escapes the bundle" in r for r in reasons)
+    assert any("unexpected file in bundle: outside.txt" in r for r in reasons)
     assert any("measured nothing" in r for r in reasons)
 
 

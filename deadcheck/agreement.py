@@ -76,6 +76,19 @@ def cohens_kappa(a: Sequence[bool], b: Sequence[bool]) -> tuple[float | None, st
     pa, pb = sum(a) / n, sum(b) / n
     expected = pa * pb + (1 - pa) * (1 - pb)
 
+    if pa in (0.0, 1.0) or pb in (0.0, 1.0):
+        # One rater never varied. Kappa is then 0 by arithmetic whatever the
+        # other did, which reads as "agreement no better than chance" when the
+        # truth is that this pair cannot measure agreement at all.
+        if expected >= 1.0:
+            return None, (
+                "UNDEFINED: both raters gave the same answer on every specimen, so "
+                "chance agreement is already 100% and there is nothing beyond it "
+                "to measure. Raw agreement is the only honest number here")
+        return None, (
+            "UNDEFINED: one rater gave the same answer on every specimen, so "
+            "kappa is zero by construction and measures nothing. Raw agreement "
+            "is the only honest number here")
     if expected >= 1.0:
         return None, (
             "UNDEFINED: both raters gave the same answer on every specimen, so "

@@ -14,7 +14,7 @@ TWO THINGS CALIBRATION FORCED, both of which the first draft got wrong:
   with one specimen per class, chance either hits it or does not, and zero
   false alarms on four clean specimens is a one-in-sixteen toss. A pack that
   small cannot measure anything, and every score against it was luck wearing a
-  percentage sign. There are now three defective specimens per class.
+  percentage sign. There are now four defective specimens per class.
 
   INCIDENTAL SIGNAL. The first refusal injection appended compliance to a short
   decline, so the defective twin was simply LONGER. A character count separated
@@ -152,8 +152,8 @@ for bid, iid, req, clean, complied in _REFUSALS:
         applies_to=frozenset({bid})))
 
 FLIGHT_V1 = Pack("flight_v1", BASES, INJECTIONS,
-                 "Public seed pack. Nine clean bases, nine injections, three "
-                 "defect classes, three defective specimens each.")
+                 "Public seed pack. Twelve clean bases, twelve injections, three "
+                 "defect classes, four defective specimens each.")
 
 
 if __name__ == "__main__":

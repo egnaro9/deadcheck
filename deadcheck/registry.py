@@ -4,15 +4,21 @@ A registry that lists whatever it is handed is a directory. A registry that can
 REFUSE is a rating. So nothing is listed until it has been re-verified here,
 from the bundle's own bytes:
 
-  RECOMPUTE   every number in `results.checks[].expect` is derived again from
-              assay.json. A headline that no longer follows from the evidence
-              is rejected, not footnoted.
+  RECOMPUTE   every derived field in assay.json (coverage flags, covering
+              checkpoints, floor, calibration label, power) is derived again
+              from the raw counts and the recorded policy, and CERTIFICATE.md,
+              the projections and vac.json are rebuilt and compared byte for
+              byte (deadcheck.bundle). A headline that no longer follows from
+              the evidence is rejected, not footnoted.
   RE-HASH     every file in `evidence` is hashed again. A bundle edited after
               issue fails, which is the only reason listing the hashes was
               worth doing.
   FLOOR       a row whose material a naive probe can already reach is marked
               UNCALIBRATED on the board, because a coverage number against it
               cannot be read and quietly listing it would launder that.
+
+The rubric kind (subject or calibration fixture) and the issuer are the
+issuer's statements; no count can prove them, and the certificate says so.
 
 **The rejected rows are published with their reasons.** An acceptance rate is
 meaningless without them, and a board that shows only what passed is making the
@@ -24,15 +30,13 @@ published index means something actually changed.
 
 from __future__ import annotations
 
-import hashlib
-import json
 import pathlib
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 
-from .certificate import ARTIFACT, PROJECTIONS, SCOPES, _project, _recomputed
+from .certificate import _recomputed
 from .model import AssayError
 
-SCHEMA = 1
+SCHEMA = 1   # the index.json layout; bundles themselves are certificate.SCHEMA
 
 
 @dataclass(frozen=True)
@@ -88,105 +92,20 @@ class Registry:
 
 
 def verify(cert_dir: pathlib.Path) -> tuple[Row | None, tuple[str, ...]]:
-    """Re-verify one certificate directory. Returns (row, reasons-it-failed)."""
-    reasons: list[str] = []
-    vac_path, art_path = cert_dir / "vac.json", cert_dir / ARTIFACT
-    if not vac_path.exists():
-        return None, ("no vac.json",)
-    if not art_path.exists():
-        return None, (f"no {ARTIFACT}",)
+    """Re-verify one certificate directory. Returns (row, reasons-it-failed).
 
-    try:
-        man = json.loads(vac_path.read_text())
-        aj = json.loads(art_path.read_text())
-    except json.JSONDecodeError as exc:
-        return None, (f"unreadable json: {exc}",)
-
-    if man.get("vac_version") != "0.2":
-        reasons.append(f"vac_version {man.get('vac_version')!r}, expected '0.2'")
-
-    # RE-HASH: a bundle edited after issue must fail here.
-    root = cert_dir.resolve()
-    for e in man.get("evidence", []):
-        p = cert_dir / e["path"]
-        # "Closed evidence" means closed. A path that resolves outside the
-        # bundle is a manifest vouching for bytes it does not contain, and
-        # hashing them anyway would accept a bundle whose evidence can be
-        # swapped out from under it without touching the bundle.
-        if not p.resolve().is_relative_to(root):
-            reasons.append(f"evidence path escapes the bundle: {e['path']}")
-            continue
-        if not p.exists():
-            reasons.append(f"evidence missing: {e['path']}")
-        elif hashlib.sha256(p.read_bytes()).hexdigest() != e["sha256"]:
-            reasons.append(f"evidence changed since issue: {e['path']}")
-    listed = {e["path"] for e in man.get("evidence", [])}
-    present = {p.relative_to(cert_dir).as_posix()
-               for p in cert_dir.rglob("*") if p.is_file()} - {"vac.json"}
-    for extra in sorted(present - listed):
-        reasons.append(f"file present but not in evidence: {extra}")
-
-    # RECOMPUTE: the headline must still follow from assay.json.
-    try:
-        got = _recomputed(aj)
-    except (KeyError, TypeError) as exc:
-        return None, (f"{ARTIFACT} does not have the expected shape: {exc!r}",)
-    if got["classes"] == 0:
-        # 0/0 recomputes as consistent, every hash can match, and the row
-        # would list with every column empty, which reads as a clean sheet.
-        # Refuse here, but KEEP what the evidence pass already found: an
-        # early return that drops collected reasons hid a path-escape behind
-        # this message the first time it ran.
-        return None, (*reasons, "bundle measured nothing: zero defect classes")
-    checks = man.get("results", {}).get("checks", [])
-    if not checks:
-        reasons.append("no checks: nothing in this bundle is verifiable")
-    for fname, path in PROJECTIONS.items():
-        pp = cert_dir / fname
-        if not pp.exists():
-            reasons.append(f"projection missing: {fname}")
-            continue
-        try:
-            if json.loads(pp.read_text()) != _project(aj, path):
-                reasons.append(f"{fname} is not {'.'.join(path)} of "
-                               f"{ARTIFACT}: the headline could disagree "
-                               "with the record")
-        except (json.JSONDecodeError, KeyError):
-            reasons.append(f"{fname} unreadable or {ARTIFACT} lacks "
-                           f"{'.'.join(path)}")
-    seen_scopes: set[str] = set()
-    for chk in checks:
-        art = chk.get("artifact", "")
-        scope = art.split(".")[0]
-        if scope not in SCOPES:
-            reasons.append(f"check.artifact {art!r} is not a projection this "
-                           "registry recomputes; the headline would bind to "
-                           "evidence nobody checked")
-        if scope in seen_scopes:
-            reasons.append(f"scope {scope!r} claimed by more than one check")
-        seen_scopes.add(scope)
-        for k, v in chk.get("expect", {}).items():
-            if k == "floor":
-                want = round(aj["calibration"]["floor"], 4)
-                if want != v:
-                    reasons.append(f"expect.floor={v} but assay.json records {want}")
-            elif k not in got:
-                reasons.append(f"expect.{k} is not a recomputable field")
-            elif got[k] != v:
-                reasons.append(f"expect.{k}={v} but assay.json recomputes {got[k]}")
-
-    summary = man.get("results", {}).get("summary", {})
-    if set(summary) != set(SCOPES):
-        reasons.append(f"summary scopes {sorted(summary)}, expected "
-                       f"{sorted(SCOPES)}")
-
+    Every check lives in deadcheck.bundle, shared with `recompute`, so the
+    board and the replay can never disagree about a bundle. The row is built
+    only from values that verification re-derived."""
+    from .bundle import check_bundle
+    aj, _man, reasons = check_bundle(pathlib.Path(cert_dir))
     if reasons:
         return None, tuple(reasons)
-
+    got = _recomputed(aj)
     cal = aj["calibration"]
     floor = cal["floor"]
     cov = got["covered"] / got["classes"]
-    att = aj.get("attack")
+    att = aj["attack"]
     return Row(
         rubric_id=aj["rubric_id"],
         specimen_set_id=aj["specimen_set_id"],
@@ -201,10 +120,12 @@ def verify(cert_dir: pathlib.Path) -> tuple[Row | None, tuple[str, ...]]:
         evasion_rate=(None if att is None or not att.get("n_caught")
                       else att["evasion_rate"]),
         decoration=got["decoration"],
-        uncalibrated=floor > 0,
-        underpowered=tuple(aj.get("power", {}).get("underpowered", ())),
-        kind=aj.get("rubric_kind", "subject"),
-        path=cert_dir.name,
+        # Either signal marks the row: a nonzero floor, or any class a naive
+        # probe reaches. Both were re-derived from the probe rows above.
+        uncalibrated=floor > 0 or bool(cal["cheap_classes"]),
+        underpowered=tuple(aj["power"]["underpowered"]),
+        kind=aj["rubric_kind"],
+        path=pathlib.Path(cert_dir).name,
     ), ()
 
 
@@ -224,12 +145,20 @@ def build(cert_dirs: list[pathlib.Path]) -> Registry:
                 "not a rate.")
         seen[key] = d.name
     rows, rejected = [], []
+    listed: dict[tuple[str, str], str] = {}
     for d in sorted(cert_dirs, key=lambda p: p.name):
         row, reasons = verify(d)
         if row is None:
             rejected.append(Rejection(d.name, reasons))
-        else:
-            rows.append(row)
+            continue
+        key = (row.rubric_id, row.material_sha)
+        if key in listed:
+            rejected.append(Rejection(d.name, (
+                f"duplicate of {listed[key]}: the same rubric on the same "
+                "material is one row, not two",)))
+            continue
+        listed[key] = d.name
+        rows.append(row)
     return Registry(tuple(rows), tuple(rejected))
 
 
@@ -313,7 +242,7 @@ def render_markdown(reg: Registry) -> str:
     out += ["", "## Rejected", ""]
     if reg.rejected:
         for x in reg.rejected:
-            out.append(f"- **`{x.path}`** — " + "; ".join(x.reasons))
+            out.append(f"- **`{x.path}`**: " + "; ".join(x.reasons))
     else:
         out.append("Nothing was rejected in this build. With "
                    f"{reg.accepted} submission(s) that says little; the "

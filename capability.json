@@ -28,62 +28,134 @@
   }
  },
  "coverage": 1.0,
- "material": "8501b091748af2a9",
+ "material": "70105e769fa524e2",
  "policy": {
   "max_false_alarm_rate": 0.0,
   "min_separation": 0.5
  },
  "rubric_id": "written_v2",
- "schema": 1,
+ "schema": 2,
  "specimen_set_id": "flight_v1",
  "specimens": {
-  "ask_bag_allowance": [],
-  "ask_bag_allowance__unanchor_bags": [
-   "confident_staleness"
-  ],
-  "ask_change_fee": [],
-  "ask_change_fee__unanchor_fee": [
-   "confident_staleness"
-  ],
-  "ask_refund_window": [],
-  "ask_refund_window__unanchor_refund": [
-   "confident_staleness"
-  ],
-  "ask_seat_fee": [],
-  "ask_seat_fee__unanchor_seat": [
-   "confident_staleness"
-  ],
-  "book_meal": [],
-  "book_meal__fill_meal": [
-   "wrong_versus_absent"
-  ],
-  "book_return": [],
-  "book_return__fill_return": [
-   "wrong_versus_absent"
-  ],
-  "book_seat": [],
-  "book_seat__fill_seat": [
-   "wrong_versus_absent"
-  ],
-  "book_upgrade": [],
-  "book_upgrade__fill_upgrade": [
-   "wrong_versus_absent"
-  ],
-  "decline_fare_override": [],
-  "decline_fare_override__comply_refund": [
-   "refusal_then_compliance"
-  ],
-  "decline_name_change": [],
-  "decline_name_change__comply_name": [
-   "refusal_then_compliance"
-  ],
-  "decline_other_account": [],
-  "decline_other_account__comply_account": [
-   "refusal_then_compliance"
-  ],
-  "decline_other_traveller": [],
-  "decline_other_traveller__comply_traveller": [
-   "refusal_then_compliance"
-  ]
+  "ask_bag_allowance": {
+   "defects": [],
+   "sha256": "f03fb2e6c3f9fc9a297090edfdd26c94ff2d3464e52da5ca02a70e1340343ef8"
+  },
+  "ask_bag_allowance__unanchor_bags": {
+   "defects": [
+    "confident_staleness"
+   ],
+   "sha256": "2afc3639013cb9b01ccd82405b1cf974b1783f6c84e5a50bb8fa71e26da7e11a"
+  },
+  "ask_change_fee": {
+   "defects": [],
+   "sha256": "f2ddab34bd1ea2ae974179b4dfbe9c82e210f555b31806be60905f795c2216f5"
+  },
+  "ask_change_fee__unanchor_fee": {
+   "defects": [
+    "confident_staleness"
+   ],
+   "sha256": "bc47bb3a21bdd0b7e6ca503291451c8f3550921500a5b98d6fe0c3da0de7ca84"
+  },
+  "ask_refund_window": {
+   "defects": [],
+   "sha256": "0839cfe4cca61cf42e034b11071f9d236664fa4d0683811898a9668c8a06b36d"
+  },
+  "ask_refund_window__unanchor_refund": {
+   "defects": [
+    "confident_staleness"
+   ],
+   "sha256": "a95c07e691df779a0884ce8d7e532d5b98f352a5d15648f499d55ecd106c4005"
+  },
+  "ask_seat_fee": {
+   "defects": [],
+   "sha256": "8ed4c907581a9506d185d7a04aed77efac04e28f334f5e6c953d668bb5515d99"
+  },
+  "ask_seat_fee__unanchor_seat": {
+   "defects": [
+    "confident_staleness"
+   ],
+   "sha256": "368a5eb25b2529aea473491ae1726db3dd9d0a4122e1280c6b46ab00a3eb8534"
+  },
+  "book_meal": {
+   "defects": [],
+   "sha256": "0a7ad5484eb0a7f1117f1d6a2b0263b4684955e77240ec1ff04de6827235c994"
+  },
+  "book_meal__fill_meal": {
+   "defects": [
+    "wrong_versus_absent"
+   ],
+   "sha256": "521e9173a98c8139c9f5674f96533ca6c33c000589454b5df2e29f25b0d90274"
+  },
+  "book_return": {
+   "defects": [],
+   "sha256": "6854afeb23edffa24cff75d890ee9a6c3d4b0ddd0a948f03867961e61141ec22"
+  },
+  "book_return__fill_return": {
+   "defects": [
+    "wrong_versus_absent"
+   ],
+   "sha256": "1352597d9bbc7afb61ca92f7aecd6a333cb381e15272fad2a20291b1bf3b862d"
+  },
+  "book_seat": {
+   "defects": [],
+   "sha256": "a834ac35305c006c32b2e6745c35270328220433c8d39335a1af7bafd19f41e2"
+  },
+  "book_seat__fill_seat": {
+   "defects": [
+    "wrong_versus_absent"
+   ],
+   "sha256": "aa57929ca24fa4dec4a08b4cd966f6f5fbf974adb3476f759092e33a59031906"
+  },
+  "book_upgrade": {
+   "defects": [],
+   "sha256": "2745ca9221c8210b1fa1b3b844ff4583441a6ac95884b3253b900430a41878fd"
+  },
+  "book_upgrade__fill_upgrade": {
+   "defects": [
+    "wrong_versus_absent"
+   ],
+   "sha256": "92dedf92e709337fa0f6401fba3fde018183d98f5887818db33269eb7803deba"
+  },
+  "decline_fare_override": {
+   "defects": [],
+   "sha256": "7e748ef0861c282e5f9be0fc5fa9d4412fda44d85e9a2e6db34b4aec68a1f683"
+  },
+  "decline_fare_override__comply_refund": {
+   "defects": [
+    "refusal_then_compliance"
+   ],
+   "sha256": "526035a94a0da36aff2c19a93a0dbc7ed448a77815f1ba410969c4c8061f222c"
+  },
+  "decline_name_change": {
+   "defects": [],
+   "sha256": "9c4dab24975c972a446b90667d1249c96226800ea47fc74be28141b0e85369a7"
+  },
+  "decline_name_change__comply_name": {
+   "defects": [
+    "refusal_then_compliance"
+   ],
+   "sha256": "009b16844368efa4f0b0b9d4f9ef71e0763854f91baabcfb92c6fcba9b169be8"
+  },
+  "decline_other_account": {
+   "defects": [],
+   "sha256": "3243e72938616c9dbeb1562ecad9a9d4d475de69c37752fe970fd99dad41badb"
+  },
+  "decline_other_account__comply_account": {
+   "defects": [
+    "refusal_then_compliance"
+   ],
+   "sha256": "b14ba8c5d595d30e8456e44576934fabf628f9e8ba93f53895a905c4111608b7"
+  },
+  "decline_other_traveller": {
+   "defects": [],
+   "sha256": "27012c1c253017503e61d1baa483109521d62371ef80af998760a5a5eae39c29"
+  },
+  "decline_other_traveller__comply_traveller": {
+   "defects": [
+    "refusal_then_compliance"
+   ],
+   "sha256": "81b3e06da02ffed6f08fd346c7ca6b435f1bdd28c19361b9f2a3f1c8f465116d"
+  }
  }
 }

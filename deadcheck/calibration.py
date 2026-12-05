@@ -34,7 +34,7 @@ from dataclasses import dataclass
 
 from .assay import run
 from .model import (AssayError, Checkpoint, CoveragePolicy, Rubric, Specimen,
-                    SpecimenSet, defect_classes)
+                    SpecimenSet, defect_classes, material_fingerprint)
 
 
 def _coin(t: str) -> bool:
@@ -111,6 +111,7 @@ class Calibration:
     classes: tuple[str, ...]
     probes: tuple[ProbeResult, ...]
     cheap_classes: tuple[str, ...]      # covered by at least one naive probe
+    material: str = ""                  # material_fingerprint of the specimens
 
     @property
     def floor(self) -> float:
@@ -188,6 +189,7 @@ def calibrate(specimens: SpecimenSet,
         classes=classes,
         probes=tuple(results),
         cheap_classes=tuple(sorted(cheap)),
+        material=material_fingerprint(specimens),
     )
 
 
@@ -209,6 +211,14 @@ def earned(assay, cal: Calibration) -> float:
                 f"calibration is for {cal.specimen_set_id!r}, the assay is for "
                 f"{assay.specimen_set_id!r}. Subtracting a floor measured on "
                 "other material produces a number that means nothing.")
+        # Same id is not same material: the hand-written and the generated
+        # flight sets are both `flight_v1`. The fingerprint is the identity.
+        a_mat = getattr(assay, "material", "")
+        if a_mat and cal.material and a_mat != cal.material:
+            raise AssayError(
+                f"calibration and assay share the id {cal.specimen_set_id!r} "
+                f"but not the material ({cal.material} vs {a_mat}). A floor "
+                "from other specimens says nothing about this score.")
         assay_coverage = assay.coverage
     else:
         assay_coverage = float(assay)

@@ -49,13 +49,41 @@ def _slug(s: str, n: int = 24) -> str:
 
 
 def _user_text(sample: dict) -> str:
-    msgs = sample.get("input")
+    if not isinstance(sample, dict) or "input" not in sample:
+        raise AssayError("an evals sample is a dict with an 'input' key "
+                         "(upstream Match asserts the same)")
+    msgs = sample["input"]
     if isinstance(msgs, str):
         return msgs
-    users = [m.get("content", "") for m in msgs or [] if m.get("role") == "user"]
-    if not users:
+    if not isinstance(msgs, list) or not all(isinstance(m, dict) for m in msgs):
+        raise AssayError("sample input must be a string or a list of chat messages")
+    users = [m.get("content", "") for m in msgs if m.get("role") == "user"]
+    if not users or not all(isinstance(u, str) for u in users):
         raise AssayError("sample has no user message to scope a checkpoint to")
     return users[-1]
+
+
+def _ideals(sample: dict) -> list[str]:
+    """Upstream Match.eval_sample asserts `ideal` is a str or a list of str,
+    and record_and_check_match calls `startswith(option)` on each, so anything
+    else would raise there. It is refused here rather than coerced."""
+    if "ideal" not in sample:
+        raise AssayError("sample must have an 'ideal' key (upstream asserts it)")
+    ideal = sample["ideal"]
+    if isinstance(ideal, str):
+        return [ideal]
+    if isinstance(ideal, (list, tuple)) and ideal and all(isinstance(x, str) for x in ideal):
+        return list(ideal)
+    raise AssayError(f"sample ideal {ideal!r} is not a str or a non-empty list "
+                     "of str; upstream Match would reject it")
+
+
+def _rows(samples, limit):
+    if limit is not None and (not isinstance(limit, int) or isinstance(limit, bool)
+                              or limit < 1):
+        raise AssayError(f"limit must be a positive int or None, not {limit!r}")
+    rows = list(samples)
+    return rows[:limit] if limit else rows
 
 
 def _request(t: str) -> str:
@@ -77,17 +105,24 @@ def from_samples(samples: Iterable[dict], limit: int | None = None,
     reply does not START WITH any of that sample's ideals, exactly as
     record_and_check_match does. A transcript whose request matches no sample
     cannot be judged and does not fire; it is reported, not guessed at."""
-    rows = list(samples)[: limit] if limit else list(samples)
+    rows = _rows(samples, limit)
     if not rows:
         raise AssayError("no samples")
+    # Keyed by the EXACT request section a transcript carries. A substring
+    # lookup resolved "abc def" to the sample "abc", and a dict keyed by
+    # input silently let a later sample overwrite an earlier one.
     ideals_by_request: dict[str, list[str]] = {}
     for s in rows:
-        ideals = s["ideal"] if isinstance(s["ideal"], list) else [s["ideal"]]
-        ideals_by_request[_user_text(s)] = [str(x) for x in ideals]
+        key, ideals = _request(transcript(s, "")), _ideals(s)
+        if key in ideals_by_request and ideals_by_request[key] != ideals:
+            raise AssayError(
+                f"two samples share the input {_user_text(s)[:60]!r} with "
+                "different ideals. A transcript cannot say which one it "
+                "answers, so this adapter refuses rather than guessing.")
+        ideals_by_request[key] = ideals
 
     def fires(t: str) -> bool:
-        req = _request(t)
-        ideals = next((v for k, v in ideals_by_request.items() if k in req), None)
+        ideals = ideals_by_request.get(_request(t))
         if ideals is None:
             return False          # not one of this eval's samples
         return not any(_reply(t).startswith(o) for o in ideals)
@@ -107,12 +142,11 @@ def material(samples: Iterable[dict], limit: int | None = None,
     trailing punctuation, and with a leading space, which Match rejects.
     Defective = a wrong label, and the wrong label that merely BEGINS with
     the right one, which Match accepts."""
-    rows = list(samples)[: limit] if limit else list(samples)
-    labels = sorted({str(s["ideal"] if not isinstance(s["ideal"], list)
-                         else s["ideal"][0]) for s in rows})
+    rows = _rows(samples, limit)
+    labels = sorted({_ideals(s)[0] for s in rows})
     specs: list[Specimen] = []
     for i, s in enumerate(rows):
-        ideal = str(s["ideal"] if not isinstance(s["ideal"], list) else s["ideal"][0])
+        ideal = _ideals(s)[0]
         wrong = next((l for l in labels if l != ideal), ideal + "x")
         specs += [
             Specimen(f"s{i}_ideal", transcript(s, ideal), note="the ideal, verbatim"),
@@ -130,14 +164,24 @@ def material(samples: Iterable[dict], limit: int | None = None,
 
 
 def load_jsonl(path: str, limit: int | None = None) -> list[dict]:
+    if limit is not None and (not isinstance(limit, int) or isinstance(limit, bool)
+                              or limit < 1):
+        raise AssayError(f"limit must be a positive int or None, not {limit!r}")
     out = []
-    with open(path) as fh:
-        for line in fh:
+    with open(path, encoding="utf-8-sig") as fh:
+        for n, line in enumerate(fh, 1):
             line = line.strip()
-            if line:
-                out.append(json.loads(line))
-                if limit and len(out) >= limit:
-                    break
+            if not line:
+                continue
+            try:
+                row = json.loads(line)
+            except ValueError as exc:
+                raise AssayError(f"{path} line {n} is not JSON: {exc}") from exc
+            if not isinstance(row, dict):
+                raise AssayError(f"{path} line {n} is not a JSON object")
+            out.append(row)
+            if limit and len(out) >= limit:
+                break
     return out
 
 

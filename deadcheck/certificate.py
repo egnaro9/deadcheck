@@ -34,7 +34,6 @@ from .adversary import AttackReport
 from .agreement import AgreementResult
 from .assay import Assay
 from .calibration import Calibration, earned
-from .power import power as _power
 from .model import AssayError, Rubric, SpecimenSet
 
 VAC_VERSION = "0.2"
@@ -127,56 +126,128 @@ def _issuer_commit(repo: pathlib.Path) -> tuple[str, bool]:
     check died there with a raw CalledProcessError.
     """
     if _is_checkout(repo):
-        return _git(repo, "rev-parse", "--short", "HEAD"), True
+        # The FULL sha. A seven-character prefix is ambiguous in a large repo
+        # and is the one field a verifier would pin an install to.
+        return _git(repo, "rev-parse", "HEAD"), True
     from . import __version__
     return f"v{__version__}", False
 
 
-def _refuse_dirty(repo: pathlib.Path, out_dir: pathlib.Path) -> None:
+def _porcelain(repo: pathlib.Path) -> list[str]:
+    """Every changed or untracked path, one entry per FILE, NUL-separated so
+    no path is quoted or split. Renames contribute both names."""
+    raw = _git_raw(repo, "status", "--porcelain", "-z", "--untracked-files=all")
+    out, parts, i = [], raw.split("\0"), 0
+    while i < len(parts):
+        ent = parts[i]
+        i += 1
+        if len(ent) < 4:
+            continue
+        out.append(ent[3:])
+        if ent[0] in "RC":            # rename/copy: the next field is the source
+            if i < len(parts) and parts[i]:
+                out.append(parts[i])
+            i += 1
+    return out
+
+
+def _default_cert_root(repo: pathlib.Path, out_dir: pathlib.Path) -> pathlib.Path:
+    """The parent of `out_dir` when that parent is a dedicated certificate
+    folder (inside the repo, not the repo root, holding no tracked files), so
+    `certify --out certs/a` and then `--out certs/b` both work. Otherwise the
+    exemption is `out_dir` alone: a parent that is the repo root, or that
+    holds tracked files, would exempt real changes."""
+    parent = out_dir.resolve().parent
+    root = repo.resolve()
+    if parent == root or not parent.is_relative_to(root):
+        return out_dir
+    tracked = _git_raw(repo, "ls-files", "-z", "--",
+                       parent.relative_to(root).as_posix())
+    return out_dir if tracked.strip("\0") else parent
+
+
+def _refuse_dirty(repo: pathlib.Path, out_dir: pathlib.Path,
+                  cert_root: pathlib.Path | None = None) -> None:
     """A certificate stamped from a dirty tree is unattributable to any commit,
     which makes `issuer_commit` a decoration rather than a pin.
 
-    `out_dir` is exempt, and so is everything under it, because a registry
-    issues many certificates into one parent and the second would otherwise
-    trip on the first. Everything OUTSIDE it still blocks: the point is that
-    the harness producing the verdict is pinned, not that the output is tidy.
+    The exempt root (`cert_root`, or by default see `_default_cert_root`) and
+    everything under it may be dirty, because a registry issues many
+    certificates into one parent. Everything OUTSIDE it still blocks. Paths
+    are compared by whole components: exempting `certs` does not exempt
+    `certs_extra/`.
     """
     if not _is_checkout(repo):
         return   # nothing to be dirty; _issuer_commit records the version
-    rel = out_dir.resolve().relative_to(repo.resolve()).as_posix() \
-        if out_dir.resolve().is_relative_to(repo.resolve()) else None
-    dirty = [ln[3:] for ln in
-             _git_raw(repo, "status", "--porcelain").splitlines() if ln]
-    outside = [p for p in dirty if not (rel and p.startswith(rel))]
+    exempt = cert_root if cert_root is not None else _default_cert_root(repo, out_dir)
+    root = repo.resolve()
+    ex = exempt.resolve()
+    rel = pathlib.PurePosixPath(ex.relative_to(root).as_posix()) \
+        if ex.is_relative_to(root) and ex != root else None
+    outside = []
+    for p in _porcelain(repo):
+        pp = pathlib.PurePosixPath(p.rstrip("/"))
+        if rel is not None and (pp == rel or rel in pp.parents):
+            continue
+        outside.append(p)
     if outside:
         raise AssayError(
             "refusing to stamp a dirty tree: uncommitted changes outside the "
             "output directory: " + ", ".join(sorted(outside)[:8]))
 
 
+SCHEMA = 2
+# The closed set of files a bundle may contain. Anything else, including a
+# module that would shadow a stdlib import for a careless replay, is refused.
+EVIDENCE_FILES = ("CERTIFICATE.md", ARTIFACT) + tuple(sorted(PROJECTIONS))
+BUNDLE_FILES = frozenset(EVIDENCE_FILES + ("vac.json",))
+
+
+def power_block(classes: list[dict], threshold: float) -> dict:
+    """The `power` block of assay.json, as a pure function of the class rows.
+    The verifier calls this too, so the "supported" column is recomputed from
+    counts, never read."""
+    from .power import wilson
+    rows, under = [], []
+    for c in classes:
+        lo, hi = wilson(c["best_hits"], c["n_specimens"])
+        conclusive = lo >= threshold if c["covered"] else hi < threshold
+        rows.append({"defect_class": c["defect_class"], "n": c["n_specimens"],
+                     "hits": c["best_hits"], "lo": round(lo, 4),
+                     "hi": round(hi, 4), "conclusive": conclusive})
+        if not conclusive:
+            under.append(c["defect_class"])
+    return {"threshold": threshold, "underpowered": under, "classes": rows}
+
+
 def assay_json(rubric: Rubric, specimens: SpecimenSet, assay: Assay,
                cal: Calibration,
                attack: AttackReport | None = None,
                agreements: tuple[AgreementResult, ...] = ()) -> dict:
-    """The primary evidence artifact. Everything in the manifest's `expect`
-    block is recomputable from this."""
-    from .ratchet import material_fingerprint
+    """The primary evidence artifact. Every derived field in it, and every
+    number in the manifest, is recomputable from the raw counts it records."""
+    from .model import material_fingerprint
+    classes = [
+        {"defect_class": c.defect_class, "n_specimens": c.n_specimens,
+         "covered": c.covered, "covered_n": int(c.covered),
+         "uncovered_n": int(not c.covered), "claimed": c.claimed,
+         "best_separation": round(c.best_separation, 4),
+         "best_hits": c.best_hits,
+         "covering_checkpoints": list(c.covering_checkpoints),
+         # raw per-class counts for every claiming checkpoint, so `covered`
+         # can be re-derived from counts plus policy
+         "claimers": [{"checkpoint_id": cid, "hits": h}
+                      for cid, h in c.claimer_hits]}
+        for c in assay.classes]
     return {
-        "schema": 1,
+        "schema": SCHEMA,
         "rubric_id": assay.rubric_id,
         "rubric_kind": rubric.kind,
         "specimen_set_id": assay.specimen_set_id,
         "material_sha": material_fingerprint(specimens),
         "policy": {"min_separation": assay.policy.min_separation,
                    "max_false_alarm_rate": assay.policy.max_false_alarm_rate},
-        "classes": [
-            {"defect_class": c.defect_class, "n_specimens": c.n_specimens,
-             "covered": c.covered, "covered_n": int(c.covered),
-             "uncovered_n": int(not c.covered), "claimed": c.claimed,
-             "best_separation": round(c.best_separation, 4),
-             "best_hits": c.best_hits,
-             "covering_checkpoints": list(c.covering_checkpoints)}
-            for c in assay.classes],
+        "classes": classes,
         "checkpoints": [
             {"checkpoint_id": c.checkpoint_id, "targets": list(c.targets),
              "detection": [c.fired_on_target, c.n_target],
@@ -208,15 +279,7 @@ def assay_json(rubric: Rubric, specimens: SpecimenSet, assay: Assay,
                         "evasion_ids": list(e.evasion_ids)}
                        for e in attack.evaded],
         },
-        "power": {
-            "threshold": assay.policy.min_separation,
-            "underpowered": list(_power(assay).underpowered),
-            "classes": [
-                {"defect_class": c.defect_class, "n": c.n, "hits": c.hits,
-                 "lo": round(c.lo, 4), "hi": round(c.hi, 4),
-                 "conclusive": c.conclusive}
-                for c in _power(assay).classes],
-        },
+        "power": power_block(classes, assay.policy.min_separation),
         "agreement": [
             {"checkpoint_id": a.checkpoint_id, "verdict": a.verdict,
              "raters": list(a.raters), "n_specimens": a.n_specimens,
@@ -227,8 +290,8 @@ def assay_json(rubric: Rubric, specimens: SpecimenSet, assay: Assay,
 
 
 def _recomputed(aj: dict) -> dict:
-    """Only fields a verifier can derive from assay.json. The issuer's word
-    appears nowhere in this block."""
+    """Counts over assay.json's rows. Only meaningful once every row has been
+    re-derived from raw counts (deadcheck.bundle does that first)."""
     return {
         "classes": len(aj["classes"]),
         "covered": sum(1 for c in aj["classes"] if c["covered"]),
@@ -238,37 +301,38 @@ def _recomputed(aj: dict) -> dict:
     }
 
 
-def vac_manifest(out_dir: pathlib.Path, repo: pathlib.Path,
-                 issuer: str) -> dict:
-    """Pure function of the written bundle plus git. Never writes."""
-    aj = json.loads((out_dir / ARTIFACT).read_text())
-    cal, recomputed = aj["calibration"], _recomputed(aj)
+def headline(aj: dict) -> str:
+    r, cal = _recomputed(aj), aj["calibration"]
+    coverage = r["covered"] / r["classes"] if r["classes"] else 0.0
+    if cal["floor"] >= 1:
+        return "uninterpretable: floor is 100%"
+    return (f"{r['covered']}/{r['classes']} defect classes caught, floor "
+            f"{cal['floor']:.0%}, earned "
+            f"{(coverage - cal['floor']) / (1 - cal['floor']):.0%}")
 
+
+def canonical_json(obj, sort_keys: bool = True) -> str:
+    return json.dumps(obj, indent=1, sort_keys=sort_keys) + "\n"
+
+
+def build_manifest(aj: dict, evidence: list[dict], issuer: str, commit: str,
+                   pinned: bool) -> dict:
+    """The whole manifest as a pure function of assay.json, the evidence
+    hashes and the issuer stamp. The verifier rebuilds it and requires
+    equality, so no field in vac.json is the issuer's free word except the
+    issuer name and commit, which are format-checked."""
+    cal, recomputed = aj["calibration"], _recomputed(aj)
     clash = sorted(set(cal["cheap_classes"]) & set(recomputed))
     if clash:
         raise AssayError(
             f"defect class {clash} collides with a recomputed field name, so "
             "the summary key would bind to the recomputed value instead of "
             "the class. Rename the class.")
-
-    coverage = recomputed["covered"] / recomputed["classes"] if recomputed["classes"] else 0.0
-    commit, pinned = _issuer_commit(repo)
-    for fname, path in PROJECTIONS.items():
-        got = json.loads((out_dir / fname).read_text())
-        if got != _project(aj, path):
-            raise AssayError(
-                f"{fname} is not {'.'.join(path)} of {ARTIFACT}. A projection "
-                "that drifts from the record lets the headline disagree with "
-                "the evidence.")
-    headline = (f"{recomputed['covered']}/{recomputed['classes']} defect "
-                f"classes caught, floor {cal['floor']:.0%}, earned "
-                f"{(coverage - cal['floor']) / (1 - cal['floor']):.0%}"
-                if cal["floor"] < 1 else "uninterpretable: floor is 100%")
-
+    assay_sha = next((e["sha256"] for e in evidence if e.get("path") == ARTIFACT), "")
     return {
         "vac_version": VAC_VERSION,
         "claim": {
-            "capability": f"rubric-coverage:{aj['rubric_id']} — {headline}",
+            "capability": f"rubric-coverage:{aj['rubric_id']}: {headline(aj)}",
             "scope": (f"exactly the specimen set {aj['specimen_set_id']!r} "
                       f"pinned by material_sha {aj['material_sha']}, under the "
                       "policy recorded in assay.json, and nothing beyond it"),
@@ -287,17 +351,24 @@ def vac_manifest(out_dir: pathlib.Path, repo: pathlib.Path,
                    "by this sample size. A 95% Wilson interval on the "
                    "detection rate still admits the opposite conclusion, so "
                    "those rows are directional and not established"]
-                  if aj.get("power", {}).get("underpowered") else []),
+                  if aj["power"]["underpowered"] else []),
+                *([f"UNCALIBRATED: a naive probe already reaches "
+                   f"{', '.join(cal['cheap_classes'])} on this material "
+                   f"(floor {cal['floor']:.0%}), so coverage of those classes "
+                   "means little"] if cal["cheap_classes"] else []),
                 *([("CALIBRATION FIXTURE: this rubric was written against the "
                     "material to prove the instrument can produce a given "
                     "verdict. Its score is not a finding and must not be "
                     "ranked against a subject rubric's.")]
-                  if aj.get("rubric_kind") == "calibration" else []),
+                  if aj["rubric_kind"] == "calibration" else []),
                 *([] if pinned else [
                     "ISSUER NOT PINNED: this bundle was produced by an "
                     f"INSTALLED deadcheck ({commit}), not a git checkout, so "
-                    "issuer_commit names a release rather than a commit and "
-                    "the replay below checks out a tag"]),
+                    "issuer_commit names a release rather than a commit"]),
+                ("ISSUER IS DECLARED: the issuer name, the commit and the "
+                 "rubric kind are the issuer's statements. Every number is "
+                 "recomputed from the counts in assay.json; those three are "
+                 "not, and nothing in the replay runs the issuer's code"),
             ],
         },
         # "suite-archetype" is the nearer of the two kinds the verifier allows;
@@ -310,17 +381,14 @@ def vac_manifest(out_dir: pathlib.Path, repo: pathlib.Path,
             "issuer_commit": commit,
             "task": f"rubric-assay:{aj['specimen_set_id']}",
             "hashes": {"material_sha": aj["material_sha"],
-                       "assay_sha256": _sha256(out_dir / ARTIFACT)},
+                       "assay_sha256": assay_sha},
             "grading": ("deterministic predicates over transcripts, no model "
                         "in the loop; separation = detection rate minus false "
                         "alarm rate; coverage measured against classes present "
                         "in the material"),
             "control_policy": _CONTROL_POLICY,
         },
-        "evidence": [
-            {"path": p.relative_to(out_dir).as_posix(), "sha256": _sha256(p)}
-            for p in sorted(out_dir.rglob("*"))
-            if p.is_file() and p.relative_to(out_dir).as_posix() != "vac.json"],
+        "evidence": evidence,
         "results": {
             # Every summary number is recomputed by exactly one check, including
             # the floor, which is max(coverage) over the probe rows. The real
@@ -349,23 +417,48 @@ def vac_manifest(out_dir: pathlib.Path, repo: pathlib.Path,
         },
         "replay": {
             "issuer_commit": commit,
-            "commands": [
-                f"git clone https://github.com/{issuer} issuer",
-                f"git -C issuer checkout {commit}",
-                "python -m pytest issuer/tests -q",
-                f"python -m deadcheck.recompute {ARTIFACT}",
-            ],
+            # One command, run by the VERIFIER with a deadcheck the verifier
+            # installed. No clone of the issuer field, no issuer test suite,
+            # no relative path: `-I` keeps the current directory and every
+            # PYTHON* variable off the import path, so nothing shipped in a
+            # bundle can be imported by the check of that bundle.
+            "commands": ["python -I -m deadcheck.recompute <bundle-dir>"],
             "expected": (
-                f"exit 0; recompute reports 'consistent — "
+                f"exit 0; recompute reports 'consistent: "
                 f"{recomputed['classes']}/{recomputed['classes']} classes "
-                "recomputed identical'. NOTE THE LIMIT: this re-derives every "
-                "value in the bundle from the raw counts the bundle recorded, "
-                "and checks the headline against the artifact. It does NOT "
-                "re-run the rubric, because predicates are code and are not in "
-                "the bundle. A passing bundle is internally consistent, not "
-                "independently reproduced"),
+                "recomputed identical'. Run it from outside the bundle with a "
+                "deadcheck you installed yourself, for example "
+                "pip install 'git+https://github.com/egnaro9/deadcheck@"
+                f"{commit}'. NOTE THE LIMIT: this "
+                "re-derives every value in the bundle from the raw counts the "
+                "bundle recorded, re-hashes the evidence and checks the "
+                "headline, the certificate page and this manifest against the "
+                "artifact. It does NOT re-run the rubric, because predicates "
+                "are code and are not in the bundle. A passing bundle is "
+                "internally consistent, not independently reproduced"),
         },
     }
+
+
+def evidence_of(out_dir: pathlib.Path) -> list[dict]:
+    return [{"path": p.relative_to(out_dir).as_posix(), "sha256": _sha256(p)}
+            for p in sorted(out_dir.rglob("*"))
+            if p.is_file() and p.relative_to(out_dir).as_posix() != "vac.json"]
+
+
+def vac_manifest(out_dir: pathlib.Path, repo: pathlib.Path,
+                 issuer: str) -> dict:
+    """Pure function of the written bundle plus git. Never writes."""
+    aj = json.loads((out_dir / ARTIFACT).read_text())
+    for fname, path in PROJECTIONS.items():
+        got = json.loads((out_dir / fname).read_text())
+        if got != _project(aj, path):
+            raise AssayError(
+                f"{fname} is not {'.'.join(path)} of {ARTIFACT}. A projection "
+                "that drifts from the record lets the headline disagree with "
+                "the evidence.")
+    commit, pinned = _issuer_commit(repo)
+    return build_manifest(aj, evidence_of(out_dir), issuer, commit, pinned)
 
 
 def certify(out_dir: pathlib.Path, rubric: Rubric, specimens: SpecimenSet,
@@ -377,8 +470,12 @@ def certify(out_dir: pathlib.Path, rubric: Rubric, specimens: SpecimenSet,
             allow_uncalibrated: bool = False,
             cert_root: pathlib.Path | None = None) -> pathlib.Path:
     """Write assay.json, CERTIFICATE.md and vac.json into `out_dir`."""
+    from .bundle import ISSUER_RE
     repo = repo or pathlib.Path(__file__).resolve().parents[1]
+    out_dir = pathlib.Path(out_dir)
 
+    if not ISSUER_RE.fullmatch(issuer or ""):
+        raise AssayError(f"issuer {issuer!r} must be an owner/repo name")
     if cal.floor > 0 and not allow_uncalibrated:
         raise AssayError(
             f"refusing to certify against {cal.specimen_set_id!r}: a naive "
@@ -393,25 +490,41 @@ def certify(out_dir: pathlib.Path, rubric: Rubric, specimens: SpecimenSet,
             f"calibration is for {cal.specimen_set_id!r} and the assay is for "
             f"{assay.specimen_set_id!r}. A floor from other material says "
             "nothing about this score.")
+    if cal.material and assay.material and cal.material != assay.material:
+        raise AssayError(
+            "calibration and assay were run on different material under the "
+            f"same id ({cal.material} vs {assay.material}).")
+    if out_dir.is_symlink() or (out_dir.exists() and not out_dir.is_dir()):
+        raise AssayError(f"--out {out_dir} exists and is not a directory")
+    if out_dir.is_dir():
+        foreign = sorted(p.name for p in out_dir.iterdir()
+                         if p.name not in BUNDLE_FILES or not p.is_file()
+                         or p.is_symlink())
+        if foreign:
+            raise AssayError(
+                f"--out {out_dir} already holds files that are not part of a "
+                f"bundle ({', '.join(foreign[:8])}). Every file in the "
+                "directory would become evidence; use an empty directory.")
 
-    _refuse_dirty(repo, cert_root or out_dir)
+    _refuse_dirty(repo, out_dir, cert_root)
     out_dir.mkdir(parents=True, exist_ok=True)
     aj = assay_json(rubric, specimens, assay, cal, attack, agreements)
-    (out_dir / ARTIFACT).write_text(json.dumps(aj, indent=1, sort_keys=True) + "\n")
+    (out_dir / ARTIFACT).write_text(canonical_json(aj))
     for fname, path in PROJECTIONS.items():
-        (out_dir / fname).write_text(json.dumps(_project(aj, path), indent=1, sort_keys=True) + "\n")
+        (out_dir / fname).write_text(canonical_json(_project(aj, path)))
     (out_dir / "CERTIFICATE.md").write_text(render(aj))
     man = vac_manifest(out_dir, repo, issuer)
-    (out_dir / "vac.json").write_text(json.dumps(man, indent=1) + "\n")
+    (out_dir / "vac.json").write_text(canonical_json(man, sort_keys=False))
     return out_dir / "vac.json"
 
 
 def render(aj: dict) -> str:
-    """The human-readable face, bound to the same numbers the manifest checks."""
+    """The human-readable face, bound to the same numbers the manifest checks.
+    The verifier re-renders it and requires byte equality."""
     cal, r = aj["calibration"], _recomputed(aj)
     cov = r["covered"] / r["classes"] if r["classes"] else 0.0
     out = [
-        f"# Rubric certificate — `{aj['rubric_id']}`", "",
+        f"# Rubric certificate: `{aj['rubric_id']}`", "",
         f"Specimen set `{aj['specimen_set_id']}` · material "
         f"`{aj['material_sha']}`", "",
         f"**{r['covered']}/{r['classes']} defect classes caught.** "
@@ -431,6 +544,11 @@ def render(aj: dict) -> str:
         out.append("- **undeclared**: " + ", ".join(aj["undeclared_classes"]))
     if aj["unmeasured_targets"]:
         out.append("- **unmeasured**: " + ", ".join(aj["unmeasured_targets"]))
+    if cal["cheap_classes"]:
+        out += ["", "## Uncalibrated", "",
+                "A naive probe already reaches **"
+                + ", ".join(cal["cheap_classes"]) + "** on this material, so "
+                "coverage of those classes means little."]
     pw = aj.get("power", {})
     if pw.get("underpowered"):
         out += ["", "## Verdicts this sample cannot support", "",
@@ -444,8 +562,14 @@ def render(aj: dict) -> str:
                 f"Of {aj['attack']['n_caught']} defects this rubric catches, "
                 f"**{aj['attack']['evasion_rate']:.0%}** can be hidden by a "
                 "declared defect-preserving transformation."]
+    if aj["rubric_kind"] == "calibration":
+        out += ["", "## Calibration fixture", "",
+                "This rubric was written against its material to prove the "
+                "instrument can produce a given verdict. Its score is not a "
+                "finding."]
     return "\n".join(out) + "\n"
 
 
-__all__ = ["ARTIFACT", "PROFILE", "VAC_VERSION", "assay_json", "certify",
-           "render", "vac_manifest"]
+__all__ = ["ARTIFACT", "BUNDLE_FILES", "EVIDENCE_FILES", "PROFILE", "SCHEMA",
+           "VAC_VERSION", "assay_json", "build_manifest", "certify",
+           "headline", "power_block", "render", "vac_manifest"]

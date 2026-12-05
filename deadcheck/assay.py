@@ -22,7 +22,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 from .model import (AssayError, Checkpoint, CoveragePolicy, Rubric, Specimen,
-                    SpecimenSet)
+                    SpecimenSet, material_fingerprint)
 
 
 @dataclass(frozen=True)
@@ -73,7 +73,7 @@ class ClassResult:
     claimed: bool                       # some checkpoint declares this class
     covering_checkpoints: tuple[str, ...]
     best_separation: float
-    best_hits: int                      # detections by the best-separating claimer
+    best_hits: int                      # detections by the best COVERING claimer
     missed_specimens: tuple[str, ...]
     """Specimens carrying this class that NO CLAIMING checkpoint fired on.
 
@@ -81,6 +81,10 @@ class ClassResult:
     fired lets an unrelated one firing for its own reason mask a total miss, and
     the residual section is the last place that should happen.
     """
+    claimer_hits: tuple[tuple[str, int], ...] = ()
+    """(checkpoint id, detections on THIS class) for every claiming checkpoint.
+    Carried into the certificate so a verifier can re-derive `covered` from
+    counts plus policy instead of reading it."""
 
 
 @dataclass(frozen=True)
@@ -92,6 +96,7 @@ class Assay:
     classes: tuple[ClassResult, ...]
     undeclared_classes: tuple[str, ...]   # present in specimens, no checkpoint claims them
     unmeasured_targets: tuple[str, ...]   # claimed by a checkpoint, no specimen carries them
+    material: str = ""                    # material_fingerprint of the specimens
 
     @property
     def coverage(self) -> float:
@@ -108,6 +113,33 @@ class Assay:
     def decoration(self) -> tuple[str, ...]:
         return tuple(c.checkpoint_id for c in self.checkpoints
                      if c.is_decoration and not c.untested)
+
+
+def class_verdict(per_claimer, n: int, false_alarms: dict, policy: CoveragePolicy):
+    """(covering ids, best separation, best hits) for one class, from counts.
+
+    Shared by the assay and by every verifier, so a bundle's `covered` flag is
+    re-derived from the same rule that produced it rather than read.
+
+    `best` comes from the COVERING checkpoints when any exist. Taking it over
+    every claimer let a checkpoint that fails the false-alarm policy supply
+    the detection count that `power` interval-checks, so a class covered by a
+    3-of-4 checkpoint read as 4-of-4 conclusive.
+    """
+    rows = []
+    for cid, hits in per_claimer:
+        fa, n_clean = false_alarms[cid]
+        fa_rate = fa / n_clean if n_clean else 0.0
+        sep = (hits / n if n else 0.0) - fa_rate
+        covers = sep >= policy.min_separation and fa_rate <= policy.max_false_alarm_rate
+        rows.append((cid, hits, sep, covers))
+    covering = sorted(cid for cid, _, _, ok in rows if ok)
+    pool = [r for r in rows if r[3]] or rows
+    best, best_hits = 0.0, 0
+    for _, hits, sep, _ in pool:
+        if sep > best or (sep == best and hits > best_hits):
+            best, best_hits = sep, hits
+    return tuple(covering), best, best_hits
 
 
 def run(rubric: Rubric, specimens: SpecimenSet,
@@ -154,19 +186,18 @@ def run(rubric: Rubric, specimens: SpecimenSet,
         carriers = specimens.carrying(defect)
         claimers = [c for c in rubric.checkpoints if defect in c.targets]
 
-        covering, best, best_hits = [], 0.0, 0
+        per_claimer = []
         for c in claimers:
             r = by_id[c.id]
             # Detection is measured against THIS class, not against the union of
             # everything the checkpoint claims. A checkpoint targeting three
             # classes and catching only one must not read as covering all three.
             hits = sum(fired[(c.id, s.id)] for s in carriers)
-            rate = hits / len(carriers) if carriers else 0.0
-            sep = rate - r.false_alarm_rate
-            if sep > best or (sep == best and hits > best_hits):
-                best, best_hits = sep, hits
-            if sep >= policy.min_separation and r.false_alarm_rate <= policy.max_false_alarm_rate:
-                covering.append(c.id)
+            per_claimer.append((c.id, hits))
+        covering, best, best_hits = class_verdict(
+            per_claimer, len(carriers),
+            {c.id: (by_id[c.id].fired_on_clean, by_id[c.id].n_clean)
+             for c in claimers}, policy)
 
         missed = tuple(s.id for s in carriers
                        if not any(fired[(c.id, s.id)] for c in claimers))
@@ -175,6 +206,7 @@ def run(rubric: Rubric, specimens: SpecimenSet,
             n_specimens=len(carriers),
             covered=bool(covering),
             claimed=bool(claimers),
+            claimer_hits=tuple(sorted(per_claimer)),
             covering_checkpoints=tuple(sorted(covering)),
             best_separation=best,
             best_hits=best_hits,
@@ -190,7 +222,8 @@ def run(rubric: Rubric, specimens: SpecimenSet,
         classes=tuple(class_results),
         undeclared_classes=tuple(sorted(present - declared)),
         unmeasured_targets=tuple(sorted(declared - present)),
+        material=material_fingerprint(specimens),
     )
 
 
-__all__ = ["Assay", "CheckpointResult", "ClassResult", "run"]
+__all__ = ["Assay", "CheckpointResult", "ClassResult", "class_verdict", "run"]

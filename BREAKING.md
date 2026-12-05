@@ -31,7 +31,7 @@ measuring the class.
 
 `deadcheck attack --pack packs.flight_v1:FLIGHT_V1 --rubric
 examples.flight_rubric:written_v2` reports 0% evasion for the mechanical
-rewrites in `deadcheck/adversary.py`, and the README declares a 44% evasion
+rewrites in `deadcheck/adversary.py`, and the README declares a 40% evasion
 rate for domain paraphrase, left unfixed on purpose. Find a rewrite that is
 mechanical (no domain knowledge, applies to any transcript), preserves the
 defect by the pack's own definition, and silences a covered checkpoint. The
