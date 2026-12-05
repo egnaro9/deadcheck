@@ -27,14 +27,18 @@ from __future__ import annotations
 import hashlib
 import json
 import pathlib
+import re
 import subprocess
-from dataclasses import dataclass
 
 from .adversary import AttackReport
 from .agreement import AgreementResult
 from .assay import Assay
-from .calibration import Calibration, earned
-from .model import AssayError, Rubric, SpecimenSet
+from .calibration import Calibration
+from .model import AssayError, CoveragePolicy, Rubric, SpecimenSet
+
+_DEFAULT = CoveragePolicy()
+DEFAULT_POLICY = {"min_separation": _DEFAULT.min_separation,
+                  "max_false_alarm_rate": _DEFAULT.max_false_alarm_rate}
 
 VAC_VERSION = "0.2"
 # SPEC.md 3.7: "the profile an issuer can use without being us". The issuer
@@ -107,12 +111,17 @@ def _git_raw(repo: pathlib.Path, *args: str) -> str:
     begins with a SPACE, so stripping the whole output eats the first line's
     leading space and every subsequent slice cuts one character into the path.
     That produced `eadcheck/__init__.py` the first time this ran."""
-    return subprocess.run(["git", *args], cwd=repo, capture_output=True,
-                          text=True, check=True).stdout
+    return subprocess.run(["git", *GIT_SAFE, *args], cwd=repo,
+                          capture_output=True, text=True, check=True).stdout
+
+
+# A repository's own config must not run code during a status query: an
+# fsmonitor hook is a program git launches, so it is switched off here.
+GIT_SAFE = ("-c", "core.fsmonitor=", "-c", "core.hooksPath=/dev/null")
 
 
 def _is_checkout(repo: pathlib.Path) -> bool:
-    return subprocess.run(["git", "rev-parse", "--git-dir"], cwd=repo,
+    return subprocess.run(["git", *GIT_SAFE, "rev-parse", "--git-dir"], cwd=repo,
                           capture_output=True).returncode == 0
 
 
@@ -182,6 +191,8 @@ def _refuse_dirty(repo: pathlib.Path, out_dir: pathlib.Path,
     exempt = cert_root if cert_root is not None else _default_cert_root(repo, out_dir)
     root = repo.resolve()
     ex = exempt.resolve()
+    if cert_root is not None:
+        _check_cert_root(repo, ex)
     rel = pathlib.PurePosixPath(ex.relative_to(root).as_posix()) \
         if ex.is_relative_to(root) and ex != root else None
     outside = []
@@ -196,7 +207,91 @@ def _refuse_dirty(repo: pathlib.Path, out_dir: pathlib.Path,
             "output directory: " + ", ".join(sorted(outside)[:8]))
 
 
-SCHEMA = 2
+def _check_cert_root(repo: pathlib.Path, ex: pathlib.Path) -> None:
+    """An exempt root may only be a dedicated certificate folder. The repo
+    root, anything holding the deadcheck package, or anything holding a
+    tracked file would let real source changes ride along unstamped."""
+    root = repo.resolve()
+    pkg = pathlib.Path(__file__).resolve().parent
+    if ex == root or root.is_relative_to(ex):
+        raise AssayError(f"--cert-root {ex} is the repository root or above it; "
+                         "it would exempt every change")
+    if pkg.is_relative_to(ex):
+        raise AssayError(f"--cert-root {ex} contains the deadcheck package")
+    if ex.is_relative_to(root):
+        tracked = _git_raw(repo, "ls-files", "-z", "--",
+                           ex.relative_to(root).as_posix())
+        if tracked.strip("\0"):
+            raise AssayError(
+                f"--cert-root {ex} holds tracked files "
+                f"({tracked.strip(chr(0)).split(chr(0))[0]}, ...); an exempt "
+                "root must be a folder of certificates only")
+
+
+def _source_files(mod_name: str) -> list[pathlib.Path]:
+    """The loaded files behind `mod_name`: each package __init__ on the way
+    and the module itself."""
+    import sys
+    parts, out = mod_name.split("."), []
+    for i in range(1, len(parts) + 1):
+        m = sys.modules.get(".".join(parts[:i]))
+        f = getattr(m, "__file__", None) if m is not None else None
+        if not f:
+            raise AssayError(f"provenance module {'.'.join(parts[:i])!r} is not "
+                             "loaded from a file, so its source cannot be stamped")
+        out.append(pathlib.Path(f).resolve())
+    return out
+
+
+def _check_sources(repo: pathlib.Path, provenance: dict | None,
+                   out_dir: pathlib.Path, cert_root: pathlib.Path | None) -> dict:
+    """A rubric or pack whose source the stamped commit does not contain
+    makes issuer_commit a decoration. Inside the repository every source file
+    must be tracked, clean and outside the exempt root, or certify refuses.
+    A spec whose source lies OUTSIDE the repository is dropped from the
+    provenance, so the bundle cannot claim to be replayable from a commit
+    that does not hold its rubric; its counts stay the issuer's word."""
+    prov = dict(provenance or {})
+    if not _is_checkout(repo):
+        return {k: None for k in prov}
+    if cert_root is not None:
+        _check_cert_root(repo, cert_root.resolve())
+    if not prov:
+        return prov
+    root = repo.resolve()
+    exempt = (cert_root if cert_root is not None
+              else _default_cert_root(repo, out_dir)).resolve()
+    for k, spec in list(prov.items()):
+        if spec is None:
+            continue
+        files = _source_files(spec.partition(":")[0])
+        if not all(f.is_relative_to(root) for f in files):
+            prov[k] = None
+            continue
+        for f in files:
+            rel = f.relative_to(root).as_posix()
+            if exempt != root and f.is_relative_to(exempt):
+                raise AssayError(f"refusing to stamp: the {k} source {rel} is "
+                                 "inside the exempt certificate root")
+            if subprocess.run(["git", *GIT_SAFE, "ls-files", "--error-unmatch",
+                               "--", rel], cwd=repo, capture_output=True
+                              ).returncode != 0:
+                ignored = subprocess.run(["git", *GIT_SAFE, "check-ignore", "-q",
+                                          "--", rel], cwd=repo,
+                                         capture_output=True).returncode == 0
+                raise AssayError(
+                    f"refusing to stamp: the {k} source {rel} is "
+                    f"{'ignored' if ignored else 'untracked'}, so the stamped "
+                    "commit does not contain the code that produced the counts")
+            if _git_raw(repo, "status", "--porcelain", "--", rel).strip():
+                raise AssayError(f"refusing to stamp: the {k} source {rel} has "
+                                 "uncommitted changes")
+    return prov
+
+
+SCHEMA = 3
+# module:attribute, dotted identifiers on the left. Used for provenance specs.
+SPEC_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*:[A-Za-z_][A-Za-z0-9_]*")
 # The closed set of files a bundle may contain. Anything else, including a
 # module that would shadow a stdlib import for a careless replay, is refused.
 EVIDENCE_FILES = ("CERTIFICATE.md", ARTIFACT) + tuple(sorted(PROJECTIONS))
@@ -223,10 +318,22 @@ def power_block(classes: list[dict], threshold: float) -> dict:
 def assay_json(rubric: Rubric, specimens: SpecimenSet, assay: Assay,
                cal: Calibration,
                attack: AttackReport | None = None,
-               agreements: tuple[AgreementResult, ...] = ()) -> dict:
+               agreements: tuple[AgreementResult, ...] = (),
+               provenance: dict | None = None) -> dict:
     """The primary evidence artifact. Every derived field in it, and every
-    number in the manifest, is recomputable from the raw counts it records."""
-    from .model import material_fingerprint
+    number in the manifest, is recomputable from the raw counts it records.
+
+    The raw hit counts themselves are the issuer's measurement. Only a replay
+    (deadcheck.replay) re-earns them, and only when `provenance` names a
+    rubric and pack a verifier can load from their own checkout."""
+    from .model import material_fingerprint, specimen_digest
+    prov = {"rubric": None, "pack": None, "evasions": None}
+    for k, v in (provenance or {}).items():
+        if k not in prov:
+            raise AssayError(f"unknown provenance key {k!r}")
+        if v is not None and not (isinstance(v, str) and SPEC_RE.fullmatch(v)):
+            raise AssayError(f"provenance {k} {v!r} is not a module:attribute spec")
+        prov[k] = v
     classes = [
         {"defect_class": c.defect_class, "n_specimens": c.n_specimens,
          "covered": c.covered, "covered_n": int(c.covered),
@@ -245,6 +352,14 @@ def assay_json(rubric: Rubric, specimens: SpecimenSet, assay: Assay,
         "rubric_kind": rubric.kind,
         "specimen_set_id": assay.specimen_set_id,
         "material_sha": material_fingerprint(specimens),
+        # The specimen list, without transcripts: ids, labels and text hashes.
+        # Every denominator in the bundle (clean, target, off-target, class
+        # sizes, caught plus uncaught) is checked against it, and material_sha
+        # is its fingerprint.
+        "specimens": [{"specimen_id": sp.id, "defects": sorted(sp.defects),
+                       "sha256": specimen_digest(sp)}
+                      for sp in sorted(specimens.specimens, key=lambda x: x.id)],
+        "provenance": prov,
         "policy": {"min_separation": assay.policy.min_separation,
                    "max_false_alarm_rate": assay.policy.max_false_alarm_rate},
         "classes": classes,
@@ -275,6 +390,8 @@ def assay_json(rubric: Rubric, specimens: SpecimenSet, assay: Assay,
             "evasion_rate": round(attack.evasion_rate, 4),
             "searched_up_to": attack.searched_up_to,
             "exhaustive": attack.exhaustive,
+            "battery": list(attack.battery),
+            "max_combined": attack.max_combined,
             "evaded": [{"specimen_id": e.specimen_id,
                         "evasion_ids": list(e.evasion_ids)}
                        for e in attack.evaded],
@@ -287,6 +404,12 @@ def assay_json(rubric: Rubric, specimens: SpecimenSet, assay: Assay,
              else round(a.kappa_human, 4)}
             for a in agreements],
     }
+
+
+def _non_default(aj: dict) -> bool:
+    return (aj["policy"]["min_separation"] != DEFAULT_POLICY["min_separation"]
+            or aj["policy"]["max_false_alarm_rate"]
+            != DEFAULT_POLICY["max_false_alarm_rate"])
 
 
 def _recomputed(aj: dict) -> dict:
@@ -320,7 +443,9 @@ def build_manifest(aj: dict, evidence: list[dict], issuer: str, commit: str,
     """The whole manifest as a pure function of assay.json, the evidence
     hashes and the issuer stamp. The verifier rebuilds it and requires
     equality, so no field in vac.json is the issuer's free word except the
-    issuer name and commit, which are format-checked."""
+    issuer name and commit, which are format-checked. The raw counts in
+    assay.json it is built from are the issuer's measurement; only a replay
+    re-earns them, and the limitations say so."""
     cal, recomputed = aj["calibration"], _recomputed(aj)
     clash = sorted(set(cal["cheap_classes"]) & set(recomputed))
     if clash:
@@ -366,9 +491,30 @@ def build_manifest(aj: dict, evidence: list[dict], issuer: str, commit: str,
                     f"INSTALLED deadcheck ({commit}), not a git checkout, so "
                     "issuer_commit names a release rather than a commit"]),
                 ("ISSUER IS DECLARED: the issuer name, the commit and the "
-                 "rubric kind are the issuer's statements. Every number is "
-                 "recomputed from the counts in assay.json; those three are "
-                 "not, and nothing in the replay runs the issuer's code"),
+                 "rubric kind are the issuer's statements and are not checked "
+                 "by any replay"),
+                (f"COUNTS ARE DECLARED: the raw hit counts in assay.json are "
+                 "the issuer's measurement. recompute checks every figure "
+                 "derived from them, not the counts themselves. Run "
+                 "'deadcheck replay' from your own checkout at issuer_commit "
+                 f"to re-run {aj['provenance']['rubric']} on "
+                 f"{aj['provenance']['pack']} and re-earn them; until then "
+                 "they are the issuer's word"
+                 if aj["provenance"]["rubric"] and aj["provenance"]["pack"]
+                 and not aj["agreement"] else
+                 "COUNTS ARE DECLARED AND NOT REPLAYABLE: the raw hit counts "
+                 "in assay.json are the issuer's measurement, and this bundle "
+                 + ("carries human agreement ratings that are not in it"
+                    if aj["agreement"] else
+                    "names no rubric and pack inside the stamped repository")
+                 + ", so no replay can re-earn them. recompute checks every "
+                 "figure derived from them, not the counts themselves"),
+                *([f"NON-DEFAULT POLICY: a class counted as caught at "
+                   f"separation >= {aj['policy']['min_separation']} with false "
+                   f"alarms <= {aj['policy']['max_false_alarm_rate']}; the "
+                   f"default is {DEFAULT_POLICY['min_separation']} and "
+                   f"{DEFAULT_POLICY['max_false_alarm_rate']}"]
+                  if _non_default(aj) else []),
             ],
         },
         # "suite-archetype" is the nearer of the two kinds the verifier allows;
@@ -422,7 +568,8 @@ def build_manifest(aj: dict, evidence: list[dict], issuer: str, commit: str,
             # no relative path: `-I` keeps the current directory and every
             # PYTHON* variable off the import path, so nothing shipped in a
             # bundle can be imported by the check of that bundle.
-            "commands": ["python -I -m deadcheck.recompute <bundle-dir>"],
+            "commands": ["python -I -m deadcheck.recompute <bundle-dir>",
+                         "python -m deadcheck.replay <bundle-dir>"],
             "expected": (
                 f"exit 0; recompute reports 'consistent: "
                 f"{recomputed['classes']}/{recomputed['classes']} classes "
@@ -435,7 +582,11 @@ def build_manifest(aj: dict, evidence: list[dict], issuer: str, commit: str,
                 "headline, the certificate page and this manifest against the "
                 "artifact. It does NOT re-run the rubric, because predicates "
                 "are code and are not in the bundle. A passing bundle is "
-                "internally consistent, not independently reproduced"),
+                "internally consistent, not independently reproduced. The "
+                "second command, run from your own git checkout of the "
+                f"issuer at {commit}, re-runs the rubric and pack the bundle "
+                "names and exits 0 only if every count matches; it refuses "
+                "(exit 2) when the bundle names none"),
         },
     }
 
@@ -468,8 +619,13 @@ def certify(out_dir: pathlib.Path, rubric: Rubric, specimens: SpecimenSet,
             issuer: str = "egnaro9/deadcheck",
             repo: pathlib.Path | None = None,
             allow_uncalibrated: bool = False,
-            cert_root: pathlib.Path | None = None) -> pathlib.Path:
-    """Write assay.json, CERTIFICATE.md and vac.json into `out_dir`."""
+            cert_root: pathlib.Path | None = None,
+            provenance: dict | None = None) -> pathlib.Path:
+    """Write assay.json, CERTIFICATE.md and vac.json into `out_dir`.
+
+    `provenance` names the rubric, pack and extra evasions as module:attribute
+    specs so `deadcheck replay` can re-earn the counts. Their source files
+    are checked against the stamped commit (see _check_sources)."""
     from .bundle import ISSUER_RE
     repo = repo or pathlib.Path(__file__).resolve().parents[1]
     out_dir = pathlib.Path(out_dir)
@@ -506,9 +662,24 @@ def certify(out_dir: pathlib.Path, rubric: Rubric, specimens: SpecimenSet,
                 f"bundle ({', '.join(foreign[:8])}). Every file in the "
                 "directory would become evidence; use an empty directory.")
 
+    # sources first, so a rubric that is untracked or ignored is named as
+    # such rather than as one more dirty path
+    provenance = _check_sources(repo, provenance, out_dir, cert_root)
     _refuse_dirty(repo, out_dir, cert_root)
+    aj = assay_json(rubric, specimens, assay, cal, attack, agreements,
+                    provenance=provenance)
+    existing = out_dir / ARTIFACT
+    if out_dir.is_dir() and any(out_dir.iterdir()):
+        # A folder already holding a bundle is only rewritten when the new
+        # record is the same record: a reissue. Anything else would silently
+        # replace someone's evidence.
+        same = (existing.is_file() and not existing.is_symlink()
+                and existing.read_text(errors="replace") == canonical_json(aj))
+        if not same:
+            raise AssayError(
+                f"--out {out_dir} already holds a different bundle. Use an "
+                "empty directory; only a byte-identical reissue may overwrite.")
     out_dir.mkdir(parents=True, exist_ok=True)
-    aj = assay_json(rubric, specimens, assay, cal, attack, agreements)
     (out_dir / ARTIFACT).write_text(canonical_json(aj))
     for fname, path in PROJECTIONS.items():
         (out_dir / fname).write_text(canonical_json(_project(aj, path)))
@@ -532,6 +703,22 @@ def render(aj: dict) -> str:
         f"so the earned figure is "
         + (f"{(cov - cal['floor']) / (1 - cal['floor']):.0%}."
            if cal["floor"] < 1 else "undefined: the floor is 100%."),
+        "",
+        f"Policy: a class counts as caught at separation >= "
+        f"{aj['policy']['min_separation']} with false alarms <= "
+        f"{aj['policy']['max_false_alarm_rate']}"
+        + (" (**NON-DEFAULT**; the default is "
+           f"{DEFAULT_POLICY['min_separation']} and "
+           f"{DEFAULT_POLICY['max_false_alarm_rate']})." if _non_default(aj)
+           else " (the default)."),
+        "",
+        "**The raw counts behind these figures are the issuer's measurement.** "
+        "`deadcheck recompute` checks the arithmetic over them; only "
+        + ("`deadcheck replay`, run from your own checkout at the stamped "
+           "commit, re-runs the rubric and re-earns them."
+           if aj["provenance"]["rubric"] and aj["provenance"]["pack"]
+           and not aj["agreement"] else
+           "a replay could re-earn them, and this bundle cannot be replayed."),
         "", "## What this rubric cannot see", "",
     ]
     if aj["residual"]:

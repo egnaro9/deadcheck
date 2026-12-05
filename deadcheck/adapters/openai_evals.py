@@ -86,17 +86,27 @@ def _rows(samples, limit):
     return rows[:limit] if limit else rows
 
 
+_SEP = "\nREPLY:"
+
+
 def _request(t: str) -> str:
-    return t.split("REPLY:", 1)[0]
+    # The boundary is the first REPLY: that begins a line. transcript()
+    # refuses a request that contains one, so the split is unambiguous.
+    return t.split(_SEP, 1)[0]
 
 
 def _reply(t: str) -> str:
     # NOT stripped, on purpose: Match does not strip either.
-    return t.split("REPLY:", 1)[1] if "REPLY:" in t else t
+    return t.split(_SEP, 1)[1] if _SEP in t else t
 
 
 def transcript(sample: dict, reply: str) -> str:
-    return f"REQUEST: {_user_text(sample)}\nREPLY:{reply}"
+    req = _user_text(sample)
+    if _SEP in req:
+        raise AssayError(
+            "a request containing a line that starts with 'REPLY:' would move "
+            "the request/reply boundary, so it is refused")
+    return f"REQUEST: {req}\nREPLY:{reply}"
 
 
 def from_samples(samples: Iterable[dict], limit: int | None = None,

@@ -149,3 +149,90 @@ def test_the_matrix_covers_every_supported_python():
     text = WORKFLOW.read_text()
     for v in ("3.11", "3.12", "3.13"):
         assert f'"{v}"' in text, v
+
+
+# ------------------------------------------------ blocks that must be real
+
+def _issue_three(tmp_path):
+    """The README's registry sample, regenerated through the real CLI."""
+    import json
+    import shutil
+    from bundlekit import git_repo
+    from deadcheck.cli import main
+    repo = git_repo(tmp_path / "repo")
+    certs = tmp_path / "certs"
+    for rid in ("naive_v1", "written_v2"):
+        assert main(["certify", "--pack", "packs.flight_v1:FLIGHT_V1", "--rubric",
+                     f"examples.flight_rubric:{rid}", "--out", str(certs / rid),
+                     "--repo", str(repo), "--cert-root", str(certs)]) == 0
+    shutil.copytree(certs / "written_v2", certs / "tampered")
+    p = certs / "tampered" / "assay.json"
+    aj = json.loads(p.read_text())
+    aj["residual"] = ["ghost"]
+    p.write_text(json.dumps(aj, indent=1, sort_keys=True) + "\n")
+    return [certs / "naive_v1", certs / "written_v2", certs / "tampered"]
+
+
+def test_the_registry_block_is_real_cli_output(tmp_path):
+    dirs = _issue_three(tmp_path)
+    code, out = _cli("registry", *map(str, dirs))
+    assert code == 1
+    i = README.index("Real output of `deadcheck registry")
+    block = README[README.index("```\n", i) + 4:README.index("\n```", README.index("```\n", i) + 4)]
+    for line in block.splitlines():
+        if line.strip():
+            assert line in out, (line, out)
+    # the evades column prints the measured 0%, not n/a
+    assert "| 0% | refusal_then_compliance" in block
+
+
+def test_the_agreement_block_is_real_output():
+    import sys as _s
+    _s.path.insert(0, str(ROOT / "tests"))
+    from test_agreement import CODE_SAYS_ROTTEN, IDS, SET
+    from deadcheck import Rating, agree
+    prose = [True, True, True, False, False, False]
+    r = agree(CODE_SAYS_ROTTEN, SET, [Rating(x, "cp_rot", sid, v)
+                                      for x in ("ana", "ben") for sid, v in zip(IDS, prose)])
+    i = README.index("AGREEMENT · cp_rot")
+    block = README[i:README.index("```", i)]
+    assert " ".join(block.split()) == " ".join(r.summary().split())
+
+
+def test_the_confident_staleness_claim_is_measured():
+    from deadcheck import blocking, what_flips
+    from examples.flight_rubric import SPECIMENS, written_v2
+    from packs.flight_v1 import FLIGHT_V1
+    rule = blocking("cp_complied_after_declining", "cp_asserted_unprovided_field")
+    for mat, n in ((SPECIMENS, 2), (FLIGHT_V1.build(), 4)):
+        stale = [s for s in mat.specimens if "confident_staleness" in s.defects]
+        assert len(stale) == n
+        assert all("STANDS" in what_flips(written_v2, s, rule, max_size=2).summary()
+                   for s in stale)
+    flat = " ".join(README.split())
+    assert ("both of that file's `confident_staleness` specimens through (and all "
+            "four in the `flight_v1` pack)") in flat
+
+
+def test_the_quickstart_has_no_placeholders_and_ci_runs_it():
+    from deadcheck.cli import build_parser
+    i = README.index("```\ngit clone")
+    block = README[i + 4:README.index("```", i + 4)]
+    cmds = " ".join(block.replace("\\\n", " ").split("\n")).split("deadcheck ")[1:]
+    p = build_parser()
+    for c in cmds:
+        argv = c.split("#")[0].split()
+        if not argv or argv[0] not in p._subparsers._group_actions[0].choices:
+            continue
+        assert "P" not in argv and "R" not in argv and "R2" not in argv, argv
+        p.parse_args([a.replace("certs/*", "certs/x") for a in argv])
+    wf = (ROOT / ".github" / "workflows" / "deadcheck.yml").read_text()
+    assert "--rubric examples.flight_rubric:written_v2 --out certs/written" in wf
+    assert "deadcheck replay certs/written" in wf
+
+
+def test_the_replay_sample_line_is_the_real_format():
+    import re as _re
+    line = next(x for x in README.splitlines() if x.startswith("replayed: "))
+    assert _re.fullmatch(r"replayed: written_v2 re-run at <commit> from this checkout; "
+                         r"all raw counts and 3/3 classes identical", line)

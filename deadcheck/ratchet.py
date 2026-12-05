@@ -179,6 +179,9 @@ class RatchetReport:
     relabelled_specimens: tuple[str, ...] = ()   # REGRESSION
     rewritten_specimens: tuple[str, ...] = ()    # REGRESSION
     set_id_changed: bool = False                 # REGRESSION
+    vanished_checkpoints: tuple[str, ...] = ()   # REGRESSION unless retired
+    retired: tuple[tuple[str, str], ...] = ()    # (checkpoint, reason), said aloud
+    class_drops: tuple[tuple[str, float, float], ...] = ()   # REGRESSION
 
     @property
     def regressions(self) -> tuple[str, ...]:
@@ -197,6 +200,11 @@ class RatchetReport:
                        "covered flags do not apply; regenerate it on purpose")
         if self.set_id_changed:
             out.append("the specimen set id differs from the baseline's")
+        out += [f"checkpoint {c} disappeared (renamed or deleted); retire it "
+                "on purpose with a reason if that was intended"
+                for c in self.vanished_checkpoints]
+        out += [f"class {c} best separation {b:+.2f} -> {a:+.2f}"
+                for c, b, a in self.class_drops]
         return tuple(out)
 
     @property
@@ -216,6 +224,8 @@ class RatchetReport:
             lines.append(f"  REGRESSION: {r}")
         for c in self.gained_classes:
             lines.append(f"  gained: {c}")
+        for c, why in self.retired:
+            lines.append(f"  retired on purpose: {c} ({why})")
         if self.new_classes:
             lines.append("  material got harder, these classes are new and are "
                          "NOT regressions: " + ", ".join(self.new_classes))
@@ -225,13 +235,19 @@ class RatchetReport:
 
 
 def compare(baseline: dict, assay: Assay, specimens: SpecimenSet,
-            separation_tolerance: float = 0.1) -> RatchetReport:
+            separation_tolerance: float = 0.1,
+            retired: dict[str, str] | None = None) -> RatchetReport:
     """Diff a current assay against a committed baseline.
 
     `separation_tolerance` is how far a checkpoint's separation may slip before
     it counts as a regression. It exists so that rewording a predicate does not
     fail the build over noise, and it is a named argument rather than a constant
     because loosening it is a decision someone should have to make on purpose.
+
+    A baseline checkpoint that no longer exists is a regression: renaming a
+    checkpoint is otherwise a way to drop it without the ratchet noticing.
+    `retired` maps checkpoint ids that were removed ON PURPOSE to the reason,
+    and the report prints both.
     """
     validate(baseline)
     if baseline["rubric_id"] != assay.rubric_id:
@@ -253,6 +269,22 @@ def compare(baseline: dict, assay: Assay, specimens: SpecimenSet,
         name for name, c in now_classes.items()
         if c.covered and not b_classes.get(name, {}).get("covered", False)))
     new_classes = tuple(sorted(set(now_classes) - set(b_classes)))
+
+    retired = dict(retired or {})
+    for cid, why in retired.items():
+        if not isinstance(why, str) or not why.strip():
+            raise AssayError(f"retiring {cid!r} needs a reason")
+        if cid not in baseline["checkpoints"]:
+            raise AssayError(f"cannot retire {cid!r}: the baseline has no such checkpoint")
+        if cid in now_cps:
+            raise AssayError(f"cannot retire {cid!r}: it is still in the rubric")
+    vanished = tuple(sorted(cid for cid in baseline["checkpoints"]
+                            if cid not in now_cps and cid not in retired))
+    class_drops = tuple(sorted(
+        (name, b["best_separation"], _r(now_classes[name].best_separation))
+        for name, b in b_classes.items()
+        if name in now_classes and
+        _r(now_classes[name].best_separation) < b["best_separation"] - separation_tolerance))
 
     drops, decoration = [], []
     for cid, b in baseline["checkpoints"].items():
@@ -292,6 +324,9 @@ def compare(baseline: dict, assay: Assay, specimens: SpecimenSet,
         relabelled_specimens=relabelled,
         rewritten_specimens=rewritten,
         set_id_changed=baseline["specimen_set_id"] != assay.specimen_set_id,
+        vanished_checkpoints=vanished,
+        retired=tuple(sorted(retired.items())),
+        class_drops=class_drops,
     )
 
 

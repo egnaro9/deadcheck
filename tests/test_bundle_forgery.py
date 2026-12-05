@@ -217,10 +217,16 @@ def test_an_uppercase_hash_is_named_as_such(tmp_path):
     assert any("lowercase hex" in r for r in reasons), reasons
 
 
-def test_the_same_rubric_on_the_same_material_lists_once(tmp_path):
+def test_two_bundles_claiming_one_row_are_both_refused(tmp_path):
+    # Keeping whichever sorts first let a forger displace a genuine bundle by
+    # picking a name. A conflict lists neither, and names the other claimant.
     from deadcheck import build
-    a, _ = issue(tmp_path, _written(), name="a")
-    b, _ = issue(tmp_path, _written(), name="b")
-    reg = build([a, b])
-    assert len(reg.rows) == 1 and len(reg.rejected) == 1
-    assert "duplicate" in " ".join(reg.rejected[0].reasons)
+    a, _ = issue(tmp_path, _written(), name="zz_genuine")
+    b, _ = issue(tmp_path, _written(), name="aa_forger")
+    for order in ([a, b], [b, a]):
+        reg = build(order)
+        assert reg.rows == ()
+        assert sorted(x.path for x in reg.rejected) == ["aa_forger", "zz_genuine"]
+        by = {x.path: " ".join(x.reasons) for x in reg.rejected}
+        assert "CONFLICT" in by["aa_forger"] and "zz_genuine" in by["aa_forger"]
+        assert "aa_forger" in by["zz_genuine"]

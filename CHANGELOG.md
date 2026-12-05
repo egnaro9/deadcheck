@@ -1,5 +1,72 @@
 # Changelog
 
+## 0.3.0
+
+Bundles issued by 0.2.0 are refused by this verifier (schema 3). Reissue them.
+
+### Replay
+- New `deadcheck replay <bundle>`, run from your own checkout at the stamped
+  commit: imports the rubric, pack and evasions the bundle names (tracked and
+  unmodified there, never `deadcheck` itself), re-runs the assay, calibration
+  and declared attack under the recorded policy, and exits 0 only if the
+  rebuilt `assay.json` is byte-identical. `certify` records those specs.
+- `deadcheck registry --replay CHECKOUT` replays every row. Each board row
+  says whether it was replayed or is issuer-reported; a replay mismatch is a
+  rejection. The board, the certificate page, the manifest limitations and
+  `recompute` output say that raw counts are the issuer's word unless replayed.
+
+### Verification
+- `assay.json` records the specimen list (ids, labels, text hashes). Every
+  denominator, class size and attack total is bounded by it; evaded ids must be
+  defective specimens; evasion ids must come from the recorded battery;
+  `searched_up_to` and `exhaustive` must follow from it. Agreement rows are
+  type- and range-checked.
+- Two bundles claiming the same rubric on the same material are both refused
+  as a conflict, whatever their names.
+- Every name a bundle controls is escaped before it is printed to the board or
+  a terminal; a newline in a file name cannot forge a row.
+- The coverage policy is printed on every certificate page and board row, and a
+  non-default policy is flagged there and in the limitations.
+
+### Certify
+- Refuses rubric, pack or evasion modules that are untracked, ignored,
+  modified or inside the exempt root, and a `--cert-root` that is the
+  repository root or above, holds the deadcheck package, or holds tracked
+  files. A rubric whose source lies outside the stamped repository records no
+  replay specs.
+- Refuses an output directory holding a different bundle; a byte-identical
+  reissue may overwrite. (0.2.0's changelog said it refused a non-empty
+  directory; it only refused foreign files.)
+- New `--evasions` and `--max-combined`. git runs with `core.fsmonitor` and
+  hooks disabled.
+
+### Ratchet
+- A baseline checkpoint that disappears is a regression unless retired with a
+  reason (`--retire cp=reason`). Class best separation is ratcheted too.
+- CI compares against the base branch's `capability.json`, not the PR's.
+
+### CLI
+- An exception from a pack's injection, a pack build, or any other uncaught
+  error exits 2 with one line; a module calling `sys.exit` on import exits 2.
+- `recompute` refusals go to stderr with the `deadcheck:` prefix, and `.`
+  prints the directory's name.
+
+### Adapters
+- promptfoo `regex` translates JavaScript's dialect (ASCII `\d \w \b`, the JS
+  `\s` set, `.` and `$` semantics) and refuses constructs the dialects read
+  differently; `equals` on objects is strict like `util.isDeepStrictEqual`;
+  numbers print like JavaScript's `String()`. Pinned by a 512-case Node.js table.
+- The request/reply boundary is the first line starting with `REPLY:`; the
+  evals and Inspect adapters refuse a request containing one.
+
+### Docs and CI
+- README registry block regenerated from real CLI output; quickstart runs as
+  printed; doc tests pin the registry, agreement and staleness claims.
+- CI pins pytest, setuptools and wheel through `ci/constraints.txt`, checks the
+  console script from the wheel, lets the power step tolerate only a finding
+  (exit 1), asserts the tamper edit applied, and replays both bundles.
+- `examples/flight_rubric.py` runs as a script again.
+
 ## 0.2.0
 
 Bundles issued by 0.1.0 are refused by this verifier (schema 2). Reissue them.

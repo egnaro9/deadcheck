@@ -10,11 +10,14 @@ finding gets a test named after it and credit in the README.
 `deadcheck certify` writes a bundle: `assay.json`, two projections, a
 `vac.json` manifest with a sha256 for every evidence file and a recomputable
 `expect` for every check. `deadcheck registry` re-hashes the evidence,
-recomputes every `expect`, requires one scope per check, and rejects a bundle
-that measured zero classes.
+recomputes every derived figure from the raw counts, bounds every count by the
+bundle's own specimen list, and rejects a bundle that measured zero classes.
 
-Produce a bundle whose headline (coverage, floor, residual) is false and which
-the registry lists anyway. The last protocol in this family was forged in four
+Known and stated, so it does not count: raw counts invented consistently pass
+`recompute`, because predicates are not in the bundle. Such a row is labelled
+`issuer-reported`. The targets are (a) a bundle whose derived figures do NOT
+follow from its own counts and which the registry lists anyway, or (b) a bundle
+with false counts that `deadcheck registry --replay` marks `replayed`. The last protocol in this family was forged in four
 bytes by an outside auditor, so this is not a rhetorical target.
 
 ## 2. Score coverage without detecting anything
@@ -39,11 +42,11 @@ constraint that matters: the defect must survive. Deleting it is a repair.
 
 ## 4. Show that an adapter misreads its upstream
 
-`deadcheck/adapters/` claims to reproduce three other tools' scorers verbatim:
-promptfoo's deterministic assertions, OpenAI evals' `Match`, and Inspect AI's
-`pattern`, `includes` and `match`. Every finding in the README about those
+`deadcheck/adapters/` claims to reproduce three other tools' scorers, or to
+refuse an input it cannot reproduce: promptfoo's deterministic assertions,
+OpenAI evals' `Match`, and Inspect AI's `pattern`, `includes` and `match`. Every finding in the README about those
 tools rests on that claim. Find an input where an adapter's verdict differs
-from the upstream code it cites. One counterexample voids the finding it
+from the upstream code it cites and that it does not refuse. One counterexample voids the finding it
 supports, which is why this target is listed.
 
 ## What does not count

@@ -126,6 +126,11 @@ class AttackReport:
     evaded: tuple[Evaded, ...]
     searched_up_to: int
     exhaustive: bool
+    # The declared battery, by id, and the combination cap. Recorded so a
+    # verifier can bound the report by what was searched and a replay can
+    # run the same search.
+    battery: tuple[str, ...] = ()
+    max_combined: int = 0
 
     @property
     def evasion_rate(self) -> float:
@@ -262,6 +267,8 @@ def attack(rubric: Rubric, specimens: SpecimenSet,
         evaded=tuple(evaded),
         searched_up_to=ceiling,
         exhaustive=ceiling >= len(evasions),
+        battery=tuple(ids),
+        max_combined=max_combined,
     )
 
 

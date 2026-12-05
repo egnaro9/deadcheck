@@ -36,7 +36,7 @@ from dataclasses import dataclass
 from .certificate import _recomputed
 from .model import AssayError
 
-SCHEMA = 1   # the index.json layout; bundles themselves are certificate.SCHEMA
+SCHEMA = 2   # the index.json layout; bundles themselves are certificate.SCHEMA
 
 
 @dataclass(frozen=True)
@@ -56,6 +56,17 @@ class Row:
     underpowered: tuple[str, ...]   # classes whose verdict the sample cannot hold up
     kind: str                       # subject or calibration
     path: str
+    policy: tuple[float, float] = (0.5, 0.0)   # (min_separation, max_false_alarm_rate)
+    # "replayed": raw counts re-earned by `deadcheck replay` from a checkout
+    # at the stamped commit. "issuer-reported": arithmetic checked, counts not.
+    basis: str = "issuer-reported"
+    basis_note: str = ""
+
+    @property
+    def default_policy(self) -> bool:
+        from .certificate import DEFAULT_POLICY
+        return self.policy == (DEFAULT_POLICY["min_separation"],
+                               DEFAULT_POLICY["max_false_alarm_rate"])
 
     @property
     def coverage(self) -> float:
@@ -125,12 +136,18 @@ def verify(cert_dir: pathlib.Path) -> tuple[Row | None, tuple[str, ...]]:
         uncalibrated=floor > 0 or bool(cal["cheap_classes"]),
         underpowered=tuple(aj["power"]["underpowered"]),
         kind=aj["rubric_kind"],
-        path=pathlib.Path(cert_dir).name,
+        path=pathlib.Path(cert_dir).resolve().name,
+        policy=(aj["policy"]["min_separation"], aj["policy"]["max_false_alarm_rate"]),
     ), ()
 
 
-def build(cert_dirs: list[pathlib.Path]) -> Registry:
-    """Verify every directory, keep what survives, publish why the rest did not."""
+def build(cert_dirs: list[pathlib.Path],
+          replay_from: pathlib.Path | None = None) -> Registry:
+    """Verify every directory, keep what survives, publish why the rest did not.
+
+    With `replay_from` (your own checkout at the stamped commit), every row is
+    also replayed: a match marks it "replayed", a mismatch rejects it, and a
+    bundle that cannot be replayed stays "issuer-reported" with the reason."""
     if not cert_dirs:
         raise AssayError(
             "an empty registry would publish a 100% acceptance rate over zero "
@@ -145,26 +162,46 @@ def build(cert_dirs: list[pathlib.Path]) -> Registry:
                 "not a rate.")
         seen[key] = d.name
     rows, rejected = [], []
-    listed: dict[tuple[str, str], str] = {}
-    for d in sorted(cert_dirs, key=lambda p: p.name):
+    for d in sorted(cert_dirs, key=lambda p: str(p)):
         row, reasons = verify(d)
         if row is None:
-            rejected.append(Rejection(d.name, reasons))
+            rejected.append(Rejection(pathlib.Path(d).resolve().name, reasons))
             continue
-        key = (row.rubric_id, row.material_sha)
-        if key in listed:
-            rejected.append(Rejection(d.name, (
-                f"duplicate of {listed[key]}: the same rubric on the same "
-                "material is one row, not two",)))
-            continue
-        listed[key] = d.name
+        if replay_from is not None:
+            from dataclasses import replace
+            from .replay import CANNOT, REPLAYED, replay
+            code, msg = replay(pathlib.Path(d), replay_from)
+            if code == REPLAYED:
+                row = replace(row, basis="replayed")
+            elif code == CANNOT:
+                row = replace(row, basis_note=msg.split(": ", 1)[-1])
+            else:
+                rejected.append(Rejection(row.path, (msg,)))
+                continue
         rows.append(row)
-    return Registry(tuple(rows), tuple(rejected))
+    # The same rubric on the same material is one row. When two bundles claim
+    # it, neither is listed: keeping whichever path sorts first would let a
+    # forger displace a genuine bundle by choosing a name.
+    groups: dict[tuple[str, str], list[Row]] = {}
+    for r in rows:
+        groups.setdefault((r.rubric_id, r.material_sha), []).append(r)
+    kept = []
+    for r in rows:
+        g = groups[(r.rubric_id, r.material_sha)]
+        if len(g) == 1:
+            kept.append(r)
+            continue
+        others = sorted(x.path for x in g if x is not r)
+        rejected.append(Rejection(r.path, (
+            f"CONFLICT: {r.rubric_id} on material {r.material_sha} is also "
+            f"claimed by {', '.join(others)}. Neither is listed until one is "
+            "withdrawn",)))
+    return Registry(tuple(kept), tuple(rejected))
 
 
 def index_json(reg: Registry) -> dict:
-    """The machine-readable board. Counts are recomputed on read, never stored
-    as a number somebody has to trust."""
+    """The machine-readable board. Totals are recomputed on read, never
+    stored. Raw counts are the issuer's unless a row's basis is "replayed"."""
     return {
         "schema": SCHEMA,
         "rows": [
@@ -175,7 +212,11 @@ def index_json(reg: Registry) -> dict:
              "earned": None if r.earned is None else round(r.earned, 4),
              "evasion_rate": r.evasion_rate, "decoration": r.decoration,
              "residual": list(r.residual), "uncalibrated": r.uncalibrated,
-             "underpowered": list(r.underpowered), "kind": r.kind, "path": r.path}
+             "underpowered": list(r.underpowered), "kind": r.kind, "path": r.path,
+             "policy": {"min_separation": r.policy[0],
+                        "max_false_alarm_rate": r.policy[1]},
+             "default_policy": r.default_policy,
+             "basis": r.basis, "basis_note": r.basis_note}
             for r in reg.rows],
         "rejected": [{"path": x.path, "reasons": list(x.reasons)}
                      for x in reg.rejected],
@@ -186,10 +227,15 @@ def _pct(x: float) -> str:
     return f"{x * 100:.0f}%"
 
 
+def _policy(r) -> str:
+    txt = f"sep >= {r.policy[0]:.2f}, FA <= {r.policy[1]:.0%}"
+    return txt if r.default_policy else f"**NON-DEFAULT**: {txt}"
+
+
 def _table(rows) -> list[str]:
     out = ["| rubric | material | caught | floor | earned | evades | residual | "
-           "supported |",
-           "|---|---|--:|--:|--:|--:|---|---|"]
+           "supported | policy | basis |",
+           "|---|---|--:|--:|--:|--:|---|---|---|---|"]
     for r in rows:
         ev = ("n/a, caught nothing" if r.evasion_rate is None and r.covered == 0
               else "n/a" if r.evasion_rate is None else _pct(r.evasion_rate))
@@ -201,26 +247,41 @@ def _table(rows) -> list[str]:
         # whether the interval behind it clears the bar.
         supported = ("yes" if not r.underpowered else
                      "**no**: " + ", ".join(r.underpowered))
+        basis = "**replayed**" if r.basis == "replayed" else "issuer-reported"
+        # ids are validated snake_case; anything else printed here is escaped
         out.append(f"| `{r.rubric_id}`{mark} | `{r.specimen_set_id}` "
                    f"({r.material_sha[:8]}) | {r.covered}/{r.classes} | "
                    f"{_pct(r.floor)} | {earned} | {ev} | {resid} | "
-                   f"{supported} |")
+                   f"{supported} | {_policy(r)} | {basis} |")
     return out
 
 
 def render_markdown(reg: Registry) -> str:
+    from .textsafe import md
     subj, cal = reg.subjects, reg.calibration
+    n_rep = sum(1 for r in reg.rows if r.basis == "replayed")
     out = [
         "# Certified rubrics", "",
         f"**{len(subj)} subject rubric(s) listed, {len(cal)} calibration "
-        f"fixture(s), {len(reg.rejected)} rejected.** Every row was re-verified "
-        "from its own bundle: the headline recomputed from the evidence, every "
-        "evidence file re-hashed, and the floor checked. Rejections are "
-        "published with their reasons, because an acceptance rate without "
-        "them is not a number.",
+        f"fixture(s), {len(reg.rejected)} rejected, {n_rep} of "
+        f"{len(reg.rows)} listed row(s) replayed.** Every row passed the "
+        "bundle checks: the evidence re-hashed, and every derived figure "
+        "(coverage, floor, residual, power, evasion rate) recomputed from the "
+        "bundle's raw counts and checked against its specimen list. "
+        "Rejections are published with their reasons, because an acceptance "
+        "rate without them is not a number.",
         "",
-        "You do not have to trust this board. Each row links to a bundle any "
-        "third party can verify offline.",
+        "**What is the issuer's word.** The raw hit counts in a bundle are "
+        "the issuer's measurement. Arithmetic over them can be checked "
+        "offline, but invented counts that are consistent with each other "
+        "cannot be told from measured ones that way. A row marked "
+        "**replayed** had its rubric re-run on its pack from a checkout at "
+        "the stamped commit, and every count matched. A row marked "
+        "issuer-reported did not, and its figures are the issuer's word. The "
+        "issuer name, the commit and the subject/fixture label are declared "
+        "in every row. The **policy** column is the bar a class had to clear; "
+        "a NON-DEFAULT policy is flagged because a looser bar reads like a "
+        "better rubric.",
         "",
         "## Subjects", "",
         "These rows are findings. Each is a rubric someone else wrote, scored "
@@ -239,10 +300,17 @@ def render_markdown(reg: Registry) -> str:
             "nothing.", ""]
     out += _table(cal) if cal else ["_No calibration fixtures in this build._"]
 
+    notes = [r for r in reg.rows if r.basis_note]
+    if notes:
+        out += ["", "## Not replayed", ""]
+        out += [f"- **{md(r.path)}**: {md(r.basis_note, 400)}" for r in notes]
+
     out += ["", "## Rejected", ""]
     if reg.rejected:
         for x in reg.rejected:
-            out.append(f"- **`{x.path}`**: " + "; ".join(x.reasons))
+            # Paths and reasons quote attacker-chosen names: escaped, so they
+            # can only ever be text inside this list item.
+            out.append(f"- **{md(x.path)}**: " + "; ".join(md(r, 400) for r in x.reasons))
     else:
         out.append("Nothing was rejected in this build. With "
                    f"{reg.accepted} submission(s) that says little; the "
@@ -258,7 +326,9 @@ def render_markdown(reg: Registry) -> str:
             "and it is a column rather than a footnote on purpose. "
             "**Supported** says whether each verdict's 95% interval clears "
             "the bar at this sample size; a row can read 100% and still be "
-            "unsupported, and the board says so rather than hiding it."]
+            "unsupported, and the board says so rather than hiding it. "
+            "**Basis** says whether the raw counts were replayed or are the "
+            "issuer's word."]
     return "\n".join(out) + "\n"
 
 

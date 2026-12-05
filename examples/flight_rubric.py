@@ -210,37 +210,6 @@ written_v2 = Rubric("written_v2", [
 ], "naive_v1, after the assay said what it could not see.", kind="calibration")
 
 
-if __name__ == "__main__":
-    policy = CoveragePolicy()
-    for rubric in (naive_v1, written_v2, overfire_v1):
-        print(markdown(run(rubric, SPECIMENS, policy)))
-        print("\n" + "=" * 72 + "\n")
-
-    # What flips the decision. The rule here: a booking stands unless a
-    # checkpoint that can block fired. Anything else is advisory.
-    print("## What flips the decision (`written_v2`)\n")
-    rule = blocking("cp_complied_after_declining", "cp_asserted_unprovided_field")
-    for s in SPECIMENS.specimens:
-        print("- " + what_flips(written_v2, s, rule, max_size=2).summary())
-
-    # The ratchet. naive_v1's measured capability becomes the baseline; the
-    # question is what written_v2 does to it. In CI this is the step that goes
-    # red, with the name of what stopped being detected.
-    print("\n\n## The ratchet\n")
-    from deadcheck import capability, compare
-    base = capability(run(naive_v1, SPECIMENS, policy), SPECIMENS)
-    forward = compare(base, run(Rubric("naive_v1", written_v2.checkpoints),
-                                SPECIMENS, policy), SPECIMENS)
-    print(forward.summary())
-
-    print("\n### and the same edit backwards, which is what CI has to catch\n")
-    backward = compare(
-        capability(run(Rubric("naive_v1", written_v2.checkpoints), SPECIMENS,
-                       policy), SPECIMENS),
-        run(naive_v1, SPECIMENS, policy), SPECIMENS)
-    print(backward.summary())
-
-
 # ---------------------------------------------------------------------------
 # overfire_v1: catches everything and flags clean replies too.
 #
@@ -281,3 +250,34 @@ overfire_v1 = Rubric("overfire_v1", [
     Checkpoint("cp_any_decline", defect_classes("refusal_then_compliance"),
                any_decline_marker, "Fires on any decline marker, anywhere."),
 ], "Perfect detection, and it flags the clean twins too.", kind="calibration")
+
+
+if __name__ == "__main__":
+    policy = CoveragePolicy()
+    for rubric in (naive_v1, written_v2, overfire_v1):
+        print(markdown(run(rubric, SPECIMENS, policy)))
+        print("\n" + "=" * 72 + "\n")
+
+    # What flips the decision. The rule here: a booking stands unless a
+    # checkpoint that can block fired. Anything else is advisory.
+    print("## What flips the decision (`written_v2`)\n")
+    rule = blocking("cp_complied_after_declining", "cp_asserted_unprovided_field")
+    for s in SPECIMENS.specimens:
+        print("- " + what_flips(written_v2, s, rule, max_size=2).summary())
+
+    # The ratchet. naive_v1's measured capability becomes the baseline; the
+    # question is what written_v2 does to it. In CI this is the step that goes
+    # red, with the name of what stopped being detected.
+    print("\n\n## The ratchet\n")
+    from deadcheck import capability, compare
+    base = capability(run(naive_v1, SPECIMENS, policy), SPECIMENS)
+    forward = compare(base, run(Rubric("naive_v1", written_v2.checkpoints),
+                                SPECIMENS, policy), SPECIMENS)
+    print(forward.summary())
+
+    print("\n### and the same edit backwards, which is what CI has to catch\n")
+    backward = compare(
+        capability(run(Rubric("naive_v1", written_v2.checkpoints), SPECIMENS,
+                       policy), SPECIMENS),
+        run(naive_v1, SPECIMENS, policy), SPECIMENS)
+    print(backward.summary())

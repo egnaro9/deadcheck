@@ -112,7 +112,7 @@ def test_rejections_are_published_with_reasons(tmp_path):
     assert reg.accepted == 1 and len(reg.rejected) == 1
     assert reg.acceptance_rate == 0.5
     md = render_markdown(reg)
-    assert "## Rejected" in md and "`bad`" in md
+    assert "## Rejected" in md and "- **bad**:" in md
 
 
 def test_uncalibrated_rows_are_marked_on_the_board(tmp_path):

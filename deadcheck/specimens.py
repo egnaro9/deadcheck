@@ -122,7 +122,14 @@ class Pack:
             # pack must have bases, so targets is never empty. A check that
             # cannot fire is the thing this package is named after.
             for b in targets:
-                out = inj.apply(b.transcript)
+                try:
+                    out = inj.apply(b.transcript)
+                except Exception as exc:                  # noqa: BLE001
+                    # an injection is user code; its crash is a refusal to
+                    # build, never a traceback that reads like a finding
+                    raise AssayError(
+                        f"injection {inj.id!r} raised {type(exc).__name__} on "
+                        f"base {b.id!r}: {exc}") from exc
                 if not isinstance(out, str):
                     raise AssayError(
                         f"injection {inj.id!r} returned "
@@ -165,7 +172,13 @@ class Pack:
         # Likewise no "declared classes all present" check: every injection
         # emits at least one specimen carrying its own class, so it could only
         # ever pass. SpecimenSet's own invariants still apply.
-        return SpecimenSet(self.id, specimens)
+        try:
+            return SpecimenSet(self.id, specimens)
+        except AssayError:
+            raise
+        except Exception as exc:                          # noqa: BLE001
+            raise AssayError(f"pack {self.id!r} could not be built: "
+                             f"{type(exc).__name__}: {exc}") from exc
 
     def fingerprint(self) -> str:
         """Identity of the PACK DEFINITION, as distinct from the material it

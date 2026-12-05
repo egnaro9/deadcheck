@@ -13,13 +13,24 @@ never disagree about a bundle. A bundle passes only when:
               hits, the residual, undeclared and unmeasured classes, every
               probe's coverage, the floor, difficulty, cheap classes and best
               probe, the evasion rate and the power block;
+  BOUNDED     every count is bounded by the recorded specimen list: per
+              checkpoint denominators, class sizes, caught plus uncaught equal
+              to the defective count, caught within what the checkpoints
+              detected, evaded ids that are defective specimens, evasion ids
+              from the declared battery, agreement rows typed and in range;
   RE-HASHED   every evidence hash matches the bytes on disk;
   REBUILT     CERTIFICATE.md, both projections and the whole of vac.json are
               regenerated from assay.json and must be equal byte for byte.
 
-What stays the issuer's word, and is labelled as such on the board and in the
-manifest: the issuer name, the issuer commit and the rubric kind. Nothing here
-imports or runs anything found in a bundle.
+WHAT THIS CANNOT DO. Every check above is arithmetic over numbers the issuer
+recorded. A forger who invents raw hit counts and re-derives everything from
+them produces a bundle that passes here. So the raw counts, the issuer name,
+the commit and the rubric kind are the issuer's word, and the board, the page
+and the recompute output say so. Only `deadcheck replay` (deadcheck.replay),
+which re-runs the rubric on the public pack from the verifier's own checkout at
+the stamped commit, turns a row from issuer-reported into replayed.
+
+Nothing here imports or runs anything found in a bundle.
 """
 
 from __future__ import annotations
@@ -156,7 +167,7 @@ def _pair(x, where: str) -> tuple[int, int]:
 
 
 _TOP = {"schema", "rubric_id", "rubric_kind", "specimen_set_id", "material_sha",
-        "policy", "classes", "checkpoints", "residual", "undeclared_classes",
+        "specimens", "provenance", "policy", "classes", "checkpoints", "residual", "undeclared_classes",
         "unmeasured_targets", "calibration", "attack", "power", "agreement"}
 _CLASS = {"defect_class", "n_specimens", "covered", "covered_n", "uncovered_n",
           "claimed", "best_separation", "best_hits", "covering_checkpoints",
@@ -165,7 +176,8 @@ _CP = {"checkpoint_id", "targets", "detection", "false_alarms", "off_target",
        "separation", "decoration", "decoration_n", "untested"}
 _CAL = {"floor", "difficulty", "best_probe", "cheap_classes", "probes"}
 _ATT = {"n_caught", "n_uncaught", "evasion_rate", "searched_up_to",
-        "exhaustive", "evaded"}
+        "exhaustive", "evaded", "battery", "max_combined"}
+_AGREE = {"checkpoint_id", "verdict", "raters", "n_specimens", "kappa_human"}
 _AGREE_VERDICTS = ("sound", "ambiguous", "misimplemented", "inconclusive")
 
 
@@ -197,6 +209,46 @@ def recompute(aj) -> list[str]:
         except AssayError as exc:
             raise BundleError(f"policy out of range: {exc}") from None
 
+        # ---- provenance: declared specs, shape only (replay acts on them)
+        from .certificate import SPEC_RE
+        prov = _obj(aj["provenance"], {"rubric", "pack", "evasions"}, "provenance")
+        for k, v in prov.items():
+            if v is not None and not (isinstance(v, str) and SPEC_RE.fullmatch(v)):
+                raise BundleError(f"provenance.{k} must be null or a module:attribute spec")
+
+        # ---- the specimen list: every denominator is checked against it
+        from .model import fingerprint_rows
+        rows = _list(aj["specimens"], "specimens")
+        if not rows:
+            raise BundleError("specimens: empty list")
+        spec_defects: dict[str, frozenset[str]] = {}
+        order = []
+        for i, r in enumerate(rows):
+            _obj(r, {"specimen_id", "defects", "sha256"}, f"specimens[{i}]")
+            sid = r["specimen_id"]
+            if not _is_id(sid) or sid in spec_defects:
+                raise BundleError(f"specimens[{i}] id malformed or duplicated")
+            dd = _ids(r["defects"], f"specimen {sid} defects")
+            if dd != sorted(set(dd)):
+                raise BundleError(f"specimen {sid}: defects must be sorted and unique")
+            if not isinstance(r["sha256"], str) or not HEX64.fullmatch(r["sha256"]):
+                raise BundleError(f"specimen {sid}: sha256 must be 64 lowercase hex")
+            spec_defects[sid] = frozenset(dd)
+            order.append(sid)
+        if order != sorted(order):
+            raise BundleError("specimens are not in sorted order")
+        want_sha = fingerprint_rows((r["specimen_id"], tuple(r["defects"]), r["sha256"])
+                                    for r in rows)
+        if aj["material_sha"] != want_sha:
+            bad.append(f"material_sha {aj['material_sha']} is not the fingerprint "
+                       f"of the specimen list ({want_sha})")
+        clean_ids = [k for k, v in spec_defects.items() if not v]
+        defective_ids = [k for k, v in spec_defects.items() if v]
+        class_sizes: dict[str, int] = {}
+        for v in spec_defects.values():
+            for c in v:
+                class_sizes[c] = class_sizes.get(c, 0) + 1
+
         # ---- checkpoints
         cps = _list(aj["checkpoints"], "checkpoints")
         if not cps:
@@ -214,7 +266,13 @@ def recompute(aj) -> list[str]:
                 raise BundleError(f"checkpoint {cid}: targets must be non-empty, sorted, unique")
             det = _pair(c["detection"], f"checkpoint {cid} detection")
             fa = _pair(c["false_alarms"], f"checkpoint {cid} false_alarms")
-            _pair(c["off_target"], f"checkpoint {cid} off_target")
+            off = _pair(c["off_target"], f"checkpoint {cid} off_target")
+            n_tgt = sum(1 for v in spec_defects.values() if v & set(tg))
+            n_off = sum(1 for v in spec_defects.values() if v and not v & set(tg))
+            if (det[1], fa[1], off[1]) != (n_tgt, len(clean_ids), n_off):
+                bad.append(f"checkpoint {cid}: denominators target/clean/off-target "
+                           f"{det[1]}/{fa[1]}/{off[1]}, the specimen list gives "
+                           f"{n_tgt}/{len(clean_ids)}/{n_off}")
             if not _is_num(c["separation"]) or not isinstance(c["decoration"], bool) \
                     or not isinstance(c["untested"], bool) or not _is_int(c["decoration_n"]):
                 raise BundleError(f"checkpoint {cid}: wrong field types")
@@ -275,6 +333,9 @@ def recompute(aj) -> list[str]:
             per_class[name] = (n, hits)
         if names != sorted(names):
             bad.append("classes are not in sorted order")
+        if {k: per_class[k][0] for k in names} != class_sizes:
+            bad.append(f"class sizes {{{', '.join(f'{k}: {per_class[k][0]}' for k in names)}}} "
+                       "do not match the specimen list's labels")
 
         for c in classes:
             name = c["defect_class"]
@@ -375,23 +436,62 @@ def recompute(aj) -> list[str]:
             bad.append(f"cheap_classes recorded {cal['cheap_classes']}, probes "
                        f"give {sorted(cheap)}")
 
-        # ---- attack
+        # ---- attack, bounded by the specimen list and the declared battery
         att = aj["attack"]
         if att is not None:
             _obj(att, _ATT, "attack")
-            for k in ("n_caught", "n_uncaught", "searched_up_to"):
+            for k in ("n_caught", "n_uncaught", "searched_up_to", "max_combined"):
                 if not _is_int(att[k]) or att[k] < 0:
                     raise BundleError(f"attack.{k} must be a non-negative int")
             if not isinstance(att["exhaustive"], bool) or not _is_num(att["evasion_rate"]):
                 raise BundleError("attack: wrong field types")
+            battery = _list(att["battery"], "attack.battery")
+            if not battery or not all(isinstance(b, str) and b and b.isprintable()
+                                      and len(b) <= 100 for b in battery) \
+                    or len(set(battery)) != len(battery):
+                raise BundleError("attack.battery must be a non-empty list of unique "
+                                  "printable evasion ids")
+            if att["max_combined"] < 1:
+                raise BundleError("attack.max_combined must be at least 1")
+            want_up = min(att["max_combined"], len(battery))
+            if att["searched_up_to"] != want_up or att["exhaustive"] != (want_up >= len(battery)):
+                bad.append(f"attack: searched_up_to {att['searched_up_to']} / exhaustive "
+                           f"{att['exhaustive']} do not follow from a battery of "
+                           f"{len(battery)} capped at {att['max_combined']}")
+            n_def = len(defective_ids)
+            if att["n_caught"] + att["n_uncaught"] != n_def:
+                bad.append(f"attack: {att['n_caught']} caught + {att['n_uncaught']} "
+                           f"uncaught, but the specimen list has {n_def} defective")
+            # each checkpoint's detections are caught specimens, so the caught
+            # count is at least the largest of them and at most what any
+            # checkpoint could reach. Inside those bounds the exact figure is
+            # the issuer's word; only `deadcheck replay` re-earns it.
+            floor_caught = max((by_id[c]["detection"][0] for c in by_id), default=0)
+            reachable = sum(1 for v in spec_defects.values()
+                            if v and any(v & set(cp["targets"]) for cp in by_id.values()))
+            # caught is the union of the checkpoints' detected sets, so it is
+            # also at most their sum
+            reachable = min(reachable, sum(by_id[c]["detection"][0] for c in by_id))
+            if not floor_caught <= att["n_caught"] <= reachable:
+                bad.append(f"attack: {att['n_caught']} caught, but the counts give "
+                           f"between {floor_caught} and {reachable}")
             ev = _list(att["evaded"], "attack.evaded")
             seen = set()
             for i, e in enumerate(ev):
                 _obj(e, {"specimen_id", "evasion_ids"}, f"attack.evaded[{i}]")
-                if not isinstance(e["specimen_id"], str) or e["specimen_id"] in seen:
-                    raise BundleError("attack.evaded specimen ids must be unique strings")
-                seen.add(e["specimen_id"])
-                _list(e["evasion_ids"], f"attack.evaded[{i}].evasion_ids")
+                sid = e["specimen_id"]
+                if not _is_id(sid) or sid in seen:
+                    raise BundleError("attack.evaded specimen ids must be unique ids")
+                if not spec_defects.get(sid):
+                    bad.append(f"attack.evaded names {sid!r}, which is not a "
+                               "defective specimen in the list")
+                seen.add(sid)
+                eids = _list(e["evasion_ids"], f"attack.evaded[{i}].evasion_ids")
+                if (not eids or len(eids) > att["searched_up_to"]
+                        or len(set(eids)) != len(eids)
+                        or not all(isinstance(x, str) and x in battery for x in eids)):
+                    bad.append(f"attack.evaded[{i}]: evasion ids must be 1 to "
+                               f"{att['searched_up_to']} distinct ids from the battery")
             if len(ev) > att["n_caught"]:
                 bad.append(f"attack: {len(ev)} evaded of {att['n_caught']} caught")
             want = round(len(ev) / att["n_caught"], 4) if att["n_caught"] else 0.0
@@ -408,11 +508,26 @@ def recompute(aj) -> list[str]:
             bad.append("power block does not follow from the class counts "
                        f"(recomputed underpowered: {want_power['underpowered']})")
 
+        from .agreement import SUBSTANTIAL
         for i, a in enumerate(_list(aj["agreement"], "agreement")):
-            _obj(a, {"checkpoint_id", "verdict", "raters", "n_specimens",
-                     "kappa_human"}, f"agreement[{i}]")
-            if a["verdict"] not in _AGREE_VERDICTS or a["checkpoint_id"] not in by_id:
-                bad.append(f"agreement[{i}]: unknown verdict or checkpoint")
+            _obj(a, _AGREE, f"agreement[{i}]")
+            raters = a["raters"]
+            if (a["verdict"] not in _AGREE_VERDICTS or a["checkpoint_id"] not in by_id
+                    or not isinstance(raters, list) or len(raters) < 2
+                    or len(set(map(str, raters))) != len(raters)
+                    or not all(isinstance(r, str) and r and r.isprintable() for r in raters)
+                    or not _is_int(a["n_specimens"])
+                    or not 2 <= a["n_specimens"] <= len(spec_defects)
+                    or not (a["kappa_human"] is None
+                            or (_is_num(a["kappa_human"]) and -1 <= a["kappa_human"] <= 1))):
+                raise BundleError(f"agreement[{i}]: malformed row")
+            k = a["kappa_human"]
+            agree_h = k is not None and k >= SUBSTANTIAL
+            if a["verdict"] in ("sound", "misimplemented") and not agree_h:
+                bad.append(f"agreement[{i}]: verdict {a['verdict']} needs human kappa "
+                           f">= {SUBSTANTIAL}, recorded {k}")
+            if a["verdict"] == "ambiguous" and agree_h:
+                bad.append(f"agreement[{i}]: verdict ambiguous with human kappa {k}")
     except BundleError as exc:
         bad.append(str(exc))
     return bad

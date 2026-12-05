@@ -7,7 +7,8 @@
     deadcheck power      --pack P --rubric R
     deadcheck ratchet    --pack P --rubric R --baseline capability.json
     deadcheck recompute  DIR
-    deadcheck registry   DIR [DIR ...]
+    deadcheck replay     DIR        (from your checkout at the stamped commit)
+    deadcheck registry   DIR [DIR ...] [--replay CHECKOUT]
 
 **Rubrics are CODE, not configuration.** A checkpoint is a predicate, so there
 is no file format that could carry one, and `--rubric` therefore takes a
@@ -61,7 +62,9 @@ def load(spec: str) -> Any:
         raise AssayError(
             f"cannot import {mod_name!r}: {exc}. The module has to be on "
             "sys.path; run from the project root or set PYTHONPATH.") from exc
-    except Exception as exc:                          # noqa: BLE001
+    except (Exception, SystemExit) as exc:            # noqa: BLE001
+        # SystemExit too: a module calling sys.exit(0) on import must not
+        # turn into a silent clean exit.
         raise AssayError(
             f"importing {mod_name!r} raised {type(exc).__name__}: {exc}") from exc
     try:
@@ -122,44 +125,50 @@ def _cmd_assay(args) -> int:
     return 0
 
 
+def _evasions(spec: str | None):
+    from .adversary import GENERIC_EVASIONS, Evasion
+    if not spec:
+        return GENERIC_EVASIONS
+    extra = load(spec)
+    try:
+        extra = tuple(extra)
+    except TypeError:
+        extra = ()
+    if not extra or not all(isinstance(e, Evasion) for e in extra):
+        raise AssayError(
+            f"{spec!r} does not name a sequence of Evasion "
+            "objects, e.g. packs.flight_v1:EVASIONS")
+    return GENERIC_EVASIONS + extra
+
+
 def _cmd_attack(args) -> int:
-    from .adversary import GENERIC_EVASIONS, attack
-    from .adversary import Evasion
-    evasions = GENERIC_EVASIONS
-    if args.evasions:
-        extra = load(args.evasions)
-        try:
-            extra = tuple(extra)
-        except TypeError:
-            extra = ()
-        if not extra or not all(isinstance(e, Evasion) for e in extra):
-            raise AssayError(
-                f"{args.evasions!r} does not name a sequence of Evasion "
-                "objects, e.g. packs.flight_v1:EVASIONS")
-        evasions = evasions + extra
-    rep = attack(_rubric(args.rubric), _material(args.pack), evasions,
-                 max_combined=args.max_combined)
+    from .adversary import attack
+    rep = attack(_rubric(args.rubric), _material(args.pack),
+                 _evasions(args.evasions), max_combined=args.max_combined)
     print(rep.summary())
     return 0 if rep.held else 1
 
 
 def _cmd_certify(args) -> int:
-    from .adversary import GENERIC_EVASIONS, attack
+    from .adversary import attack
     from .assay import run
     from .calibration import calibrate
     from .certificate import certify
     mat = _material(args.pack)
     rubric = _rubric(args.rubric)
+    evasions = _evasions(args.evasions)
     out = pathlib.Path(args.out)
     if out.exists() and not out.is_dir():
         raise AssayError(f"--out {out} exists and is not a directory")
     p = certify(out, rubric, mat, run(rubric, mat), calibrate(mat),
-                attack(rubric, mat, GENERIC_EVASIONS, max_combined=2),
+                attack(rubric, mat, evasions, max_combined=args.max_combined),
                 issuer=args.issuer,
                 repo=pathlib.Path(args.repo) if args.repo else None,
                 allow_uncalibrated=args.allow_uncalibrated,
                 cert_root=pathlib.Path(args.cert_root) if args.cert_root
-                else None)
+                else None,
+                provenance={"rubric": args.rubric, "pack": args.pack,
+                            "evasions": args.evasions})
     print(f"wrote {p}")
     return 0
 
@@ -183,7 +192,13 @@ def _cmd_ratchet(args) -> int:
         save(capability(a, mat), args.baseline)
         print(f"wrote baseline {args.baseline}")
         return 0
-    rep = compare(load_baseline(args.baseline), a, mat)
+    retired = {}
+    for item in args.retire or ():
+        cid, sep, why = item.partition("=")
+        if not sep or not cid or not why.strip():
+            raise AssayError(f"--retire {item!r} must be checkpoint_id=reason")
+        retired[cid] = why
+    rep = compare(load_baseline(args.baseline), a, mat, retired=retired)
     print(rep.summary())
     return 0 if rep.ok else 1
 
@@ -193,13 +208,19 @@ def _cmd_recompute(args) -> int:
     return rmain(args.paths)
 
 
+def _cmd_replay(args) -> int:
+    from .replay import main as pmain
+    return pmain(args.paths)
+
+
 def _cmd_registry(args) -> int:
     from .registry import build, render_markdown
     paths = [pathlib.Path(p) for p in args.paths]
     missing = [str(p) for p in paths if not p.is_dir()]
     if missing:
         raise AssayError("not a certificate directory: " + ", ".join(missing))
-    reg = build(paths)
+    reg = build(paths, replay_from=pathlib.Path(args.replay) if args.replay
+                else None)
     print(render_markdown(reg))
     return 1 if reg.rejected else 0
 
@@ -243,6 +264,8 @@ def build_parser() -> argparse.ArgumentParser:
                    help="parent exempt from the dirty-tree check")
     y.add_argument("--allow-uncalibrated", action="store_true",
                    dest="allow_uncalibrated")
+    y.add_argument("--evasions", help="module:attribute naming extra evasions")
+    y.add_argument("--max-combined", type=int, default=2, dest="max_combined")
     y.set_defaults(fn=_cmd_certify)
 
     w = sub.add_parser("power", help="can the sample support its verdicts")
@@ -254,14 +277,23 @@ def build_parser() -> argparse.ArgumentParser:
     h.add_argument("--baseline", required=True)
     h.add_argument("--write", action="store_true",
                    help="write the baseline instead of comparing against it")
+    h.add_argument("--retire", action="append", metavar="CHECKPOINT=REASON",
+                   help="a checkpoint removed on purpose, with the reason")
     h.set_defaults(fn=_cmd_ratchet)
 
     r = sub.add_parser("recompute", help="re-derive a bundle from its own counts")
     r.add_argument("paths", nargs="+")
     r.set_defaults(fn=_cmd_recompute)
 
+    q = sub.add_parser("replay", help="re-run a bundle's rubric from your "
+                       "checkout at the stamped commit")
+    q.add_argument("paths", nargs="+")
+    q.set_defaults(fn=_cmd_replay)
+
     g = sub.add_parser("registry", help="build the board from certificate dirs")
     g.add_argument("paths", nargs="+")
+    g.add_argument("--replay", metavar="CHECKOUT",
+                   help="also replay every row from this checkout")
     g.set_defaults(fn=_cmd_registry)
     return p
 
@@ -277,6 +309,12 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     except (OSError, UnicodeError, RecursionError) as exc:
         print(f"deadcheck: {type(exc).__name__}: {exc}", file=sys.stderr)
+        return 2
+    except Exception as exc:                          # noqa: BLE001
+        # Anything else is the tool failing on its input, never a finding:
+        # exit 2, so a crash can not be read as "something slipped".
+        print(f"deadcheck: could not run: {type(exc).__name__}: {exc}",
+              file=sys.stderr)
         return 2
 
 
