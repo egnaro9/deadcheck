@@ -864,7 +864,7 @@ is a finding, and a finding gets a test named after it.
 
 ## Status
 
-**401 tests.** Early. The assay and the flip analysis are real and tested; the specimen
+**402 tests.** Early. The assay and the flip analysis are real and tested; the specimen
 material is hand-written, which is the honest bottleneck. Ground truth does not
 parallelize.
 

@@ -27,7 +27,6 @@ from .ratchet import (RatchetReport, capability, compare, load,
 from .model import (AssayError, Checkpoint, CoveragePolicy, Rubric, Specimen,
                     SpecimenSet, defect_classes)
 from .report import markdown
-from .replay import replay
 
 __version__ = "0.3.0"
 
@@ -46,5 +45,5 @@ __all__ = [
     "no_checkpoint_fired",
     "paraphrase",
     "prepend_to_reply",
-    "replace_in_reply", "replay", "run", "save", "what_flips",
+    "replace_in_reply", "run", "save", "what_flips",
 ]

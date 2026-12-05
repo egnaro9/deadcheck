@@ -36,6 +36,7 @@ import subprocess
 import sys
 
 from .model import AssayError
+from .textsafe import plain
 
 REPLAYED, MISMATCH, CANNOT = 0, 1, 2
 _GIT_SAFE = ("-c", "core.fsmonitor=", "-c", "core.hooksPath=/dev/null")
@@ -189,7 +190,10 @@ def main(argv: list[str] | None = None) -> int:
         return CANNOT
     codes = []
     for a in args:
-        code, report = replay(pathlib.Path(a))
+        try:
+            code, report = replay(pathlib.Path(a))
+        except Exception as exc:                      # noqa: BLE001
+            code, report = CANNOT, f"could not replay {plain(str(a))}: {type(exc).__name__}: {plain(str(exc))}"
         print(report if code != CANNOT else f"deadcheck: {report}",
               file=sys.stdout if code != CANNOT else sys.stderr)
         codes.append(code)

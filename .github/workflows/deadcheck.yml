@@ -136,8 +136,13 @@ jobs:
           p.write_text(json.dumps(aj, indent=1, sort_keys=True) + "\n")
           assert p.read_text() != before and '"ghost"' in p.read_text()
           EOF
-          if python -I -m deadcheck.recompute certs/written; then exit 1; fi
-          if deadcheck registry certs/*; then exit 1; fi
+          # Rejected means exit 1 WITH the reason, not any nonzero exit: a
+          # crash must not pass for a rejection.
+          set +e
+          python -I -m deadcheck.recompute certs/written > "$RUNNER_TEMP/rc.txt"; rc=$?
+          [ "$rc" -eq 1 ] && grep -q "^INCONSISTENT: .* in written" "$RUNNER_TEMP/rc.txt" || exit 1
+          deadcheck registry certs/* > "$RUNNER_TEMP/reg.txt"; rc=$?
+          [ "$rc" -eq 1 ] && grep -q "^- \*\*written\*\*: evidence changed since issue" "$RUNNER_TEMP/reg.txt" || exit 1
 
   ratchet:
     # Capability may not silently regress. The comparison baseline is the

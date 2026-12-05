@@ -112,6 +112,22 @@ def test_ci_tamper_step_asserts_its_edit_applied():
     step = WF[WF.index("An edited bundle is rejected"):]
     assert "assert p.read_text() != before" in step
     assert "sed -i" not in step
+    # and a crash (any nonzero) cannot pass for a rejection
+    assert '[ "$rc" -eq 1 ] && grep -q "^INCONSISTENT' in step
+
+
+def test_module_entry_points_turn_a_crash_into_exit_2(monkeypatch, capsys, tmp_path):
+    import deadcheck.recompute as rc
+    import deadcheck.replay as rp
+
+    def boom(*a, **k):
+        raise TypeError("kaboom")
+    monkeypatch.setattr(rc, "check", boom)
+    monkeypatch.setattr(rp, "replay", boom)
+    assert rc.main([str(tmp_path)]) == 2
+    assert rp.main([str(tmp_path)]) == 2
+    err = capsys.readouterr().err
+    assert err.count("deadcheck: could not") == 2 and "Traceback" not in err
 
 
 def test_ci_pins_its_tools_and_checks_the_console_script():

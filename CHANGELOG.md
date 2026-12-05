@@ -50,6 +50,8 @@ Bundles issued by 0.2.0 are refused by this verifier (schema 3). Reissue them.
   error exits 2 with one line; a module calling `sys.exit` on import exits 2.
 - `recompute` refusals go to stderr with the `deadcheck:` prefix, and `.`
   prints the directory's name.
+- `python -m deadcheck.recompute` and `python -m deadcheck.replay` turn an
+  unexpected crash into exit 2 as well, so a crash cannot read as a rejection.
 
 ### Adapters
 - promptfoo `regex` translates JavaScript's dialect (ASCII `\d \w \b`, the JS
@@ -64,7 +66,8 @@ Bundles issued by 0.2.0 are refused by this verifier (schema 3). Reissue them.
   printed; doc tests pin the registry, agreement and staleness claims.
 - CI pins pytest, setuptools and wheel through `ci/constraints.txt`, checks the
   console script from the wheel, lets the power step tolerate only a finding
-  (exit 1), asserts the tamper edit applied, and replays both bundles.
+  (exit 1), asserts the tamper edit applied and that the rejection is exit 1
+  with its reason (not any nonzero exit), and replays both bundles.
 - `examples/flight_rubric.py` runs as a script again.
 
 ## 0.2.0

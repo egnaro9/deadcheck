@@ -75,7 +75,13 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     worst = 0
     for a in args:
-        code, report = check(pathlib.Path(a))
+        try:
+            code, report = check(pathlib.Path(a))
+        except Exception as exc:                      # noqa: BLE001
+            # `python -I -m deadcheck.recompute` does not go through the CLI's
+            # handler. A crash here is the tool failing (2), never a "1" that
+            # a CI step would read as a correctly rejected bundle.
+            code, report = 2, f"could not check {plain(str(a))}: {type(exc).__name__}: {plain(str(exc))}"
         # a refusal (2) is not a result: stderr, prefixed like every refusal
         if code == 2:
             print(f"deadcheck: {report}", file=sys.stderr)
