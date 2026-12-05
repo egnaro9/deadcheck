@@ -1,0 +1,10 @@
+# Exact versions for every tool CI installs, applied with PIP_CONSTRAINT so a
+# new release of a test or build dependency cannot change what the gate runs.
+pytest==9.2.0
+pluggy==1.7.0
+iniconfig==2.3.1
+packaging==26.4
+pygments==2.21.0
+setuptools==84.2.1
+wheel==0.48.0
+pyyaml==6.0.4

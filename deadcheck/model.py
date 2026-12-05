@@ -13,6 +13,7 @@ Those are not style preferences. They are enforced in `Rubric.validate` and
 
 from __future__ import annotations
 
+import hashlib
 import re
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
@@ -22,11 +23,13 @@ class AssayError(ValueError):
     """Raised when the instrument itself is not sound enough to report a number."""
 
 
-_ID = re.compile(r"^[a-z0-9][a-z0-9_]*$")
+_ID = re.compile(r"[a-z0-9][a-z0-9_]*")
 
 
 def _check_id(kind: str, value: str) -> str:
-    if not _ID.match(value):
+    # fullmatch, not match with ^...$: `$` also matches before a trailing
+    # newline, so "abc\n" passed as an id and printed as two lines.
+    if not isinstance(value, str) or not _ID.fullmatch(value):
         raise AssayError(
             f"{kind} id {value!r} must be lowercase snake_case. Ids end up in the "
             "report and in the residual row, so they are read by people.")
@@ -57,6 +60,8 @@ class Specimen:
         # residual forever with no way to ever cover it.
         for d in self.defects:
             _check_id("defect class", d)
+        if not isinstance(self.transcript, str):
+            raise AssayError(f"specimen {self.id!r} transcript must be a str")
         if not self.transcript.strip():
             raise AssayError(f"specimen {self.id!r} has an empty transcript")
 
@@ -96,7 +101,16 @@ class Checkpoint:
             _check_id("defect class", t)
 
     def fires(self, specimen: Specimen) -> bool:
-        return bool(self.predicate(specimen.transcript))
+        verdict = self.predicate(specimen.transcript)
+        # A real bool, nothing truthy. `None` read as a silent non-fire and the
+        # string "False" read as a fire, so a predicate that forgot to return
+        # scored as an instrument that never fires.
+        if not isinstance(verdict, bool):
+            raise AssayError(
+                f"checkpoint {self.id!r} returned {type(verdict).__name__} "
+                f"{verdict!r} on specimen {specimen.id!r}; a predicate must "
+                "return True or False")
+        return verdict
 
 
 RUBRIC_KINDS = ("subject", "calibration")
@@ -206,6 +220,32 @@ class CoveragePolicy:
             raise AssayError("max_false_alarm_rate must be in [0, 1)")
 
 
+def specimen_digest(specimen: "Specimen") -> str:
+    """sha256 of one specimen's transcript text."""
+    return hashlib.sha256(specimen.transcript.encode()).hexdigest()
+
+
+def fingerprint_rows(rows) -> str:
+    """Fingerprint from (id, defects, transcript digest) rows. Split out so a
+    ratchet baseline can be checked against its own specimen map."""
+    lines = [f"{sid}:{','.join(sorted(defects))}:{digest}"
+             for sid, defects, digest in sorted(rows)]
+    return hashlib.sha256("\n".join(lines).encode()).hexdigest()[:16]
+
+
+def material_fingerprint(specimens: "SpecimenSet") -> str:
+    """Identity of the MATERIAL: which specimens, carrying which defects, with
+    which exact text.
+
+    The transcript bytes are part of it. Hashing only ids and labels let a
+    specimen be rewritten under the same id and label without the fingerprint
+    moving, which is the ratchet's "delete the specimen that catches you" with
+    an edit instead of a delete.
+    """
+    return fingerprint_rows((s.id, tuple(sorted(s.defects)), specimen_digest(s))
+                            for s in specimens.specimens)
+
+
 def defect_classes(*names: str) -> frozenset[str]:
     """Small helper so call sites read as declarations."""
     return frozenset(_check_id("defect class", n) for n in names)
@@ -218,4 +258,5 @@ def all_ids(items: Iterable) -> tuple[str, ...]:
 __all__ = [
     "AssayError", "Checkpoint", "CoveragePolicy", "RUBRIC_KINDS", "Rubric",
     "Specimen", "SpecimenSet", "all_ids", "defect_classes",
+    "fingerprint_rows", "material_fingerprint", "specimen_digest",
 ]

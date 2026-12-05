@@ -7,7 +7,7 @@ build/
 dist/
 *.egg-info/
 
-# Private specimen material. The seed pack in examples/ is public on purpose;
-# domain packs and anything derived from paid client work are not. See
+# Private specimen material. The seed pack packs/flight_v1.py is public on
+# purpose; real domain packs and anything derived from paid client work are not. See
 # "What is public and what is not" in README.md.
 specimens_private/

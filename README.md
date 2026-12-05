@@ -8,24 +8,53 @@ the same specimens always produce the same numbers, so a disagreement about a
 score is a disagreement about a predicate.
 
 ```
-pip install -e .
+git clone https://github.com/egnaro9/deadcheck && cd deadcheck
+pip install -e .        # or: pip install 'git+https://github.com/egnaro9/deadcheck'
 
 deadcheck calibrate --pack packs.flight_v1:FLIGHT_V1
 deadcheck assay     --pack packs.flight_v1:FLIGHT_V1 \
                     --rubric examples.flight_rubric:written_v2
-deadcheck attack    --pack P --rubric R   # exit 1 if anything slips
-deadcheck certify   --pack P --rubric R --out certs/mine
-deadcheck recompute certs/mine
-deadcheck registry  certs/*
+deadcheck attack    --pack packs.flight_v1:FLIGHT_V1 \
+                    --rubric examples.flight_rubric:written_v2   # exit 1 if anything slips
+deadcheck certify   --pack packs.flight_v1:FLIGHT_V1 \
+                    --rubric examples.flight_rubric:written_v2 --out certs/written
+deadcheck certify   --pack packs.flight_v1:FLIGHT_V1 \
+                    --rubric examples.flight_rubric:naive_v1 --out certs/naive
+deadcheck recompute certs/written            # checks the arithmetic
+deadcheck replay    certs/written            # re-runs the rubric from this checkout
+deadcheck registry  --replay . certs/*
 ```
+
+Every line above runs as printed from a fresh clone; CI runs the same
+commands.
+
+deadcheck is installed from GitHub. The name `deadcheck` on PyPI belongs to an
+unrelated project, so never install the bare name from an index.
+
+**Exit codes, for every command:** `0` clean, `1` a finding (a cheap class, an
+evasion that slipped, an underpowered verdict, a ratchet regression, an
+inconsistent or rejected bundle), `2` the tool could not run on what it was
+given (a bad spec, an unreadable or malformed input, a refusal). A finding and
+a broken input never share a code, so CI can tell them apart.
+
+`certify` refuses to stamp a dirty tree. Bundles already written under the
+output directory's parent (`certs/` above) are exempt by default, so several
+certificates can be issued in a row; `--cert-root DIR` names that directory
+explicitly. The exemption matches whole path components, and a `--cert-root`
+that is the repository root or above it, holds the deadcheck package or holds
+any tracked file is refused. The rubric, pack and evasion modules named on the
+command line must be tracked, unmodified and outside the exempt root, or
+`certify` refuses: the stamped commit has to contain the code that produced
+the counts. `certify` also refuses an output directory that already holds a
+different bundle; only a byte-identical reissue may overwrite one.
 
 **Rubrics are code, not configuration.** A checkpoint is a predicate, so no
 file format could carry one. `--rubric` takes a `module:attribute` spec and
 imports it, which means the command executes that module: point it at your own
 rubrics, not at something a stranger handed you.
 
-`attack` and `registry` exit nonzero when they find something, so both belong
-in CI. **Every command above has a test that invokes it**, because a documented
+`calibrate`, `attack`, `power`, `ratchet`, `recompute`, `replay` and `registry` exit
+nonzero when they find something, so all of them belong in CI. **Every command above has a test that invokes it**, because a documented
 command nobody runs is a gate that tests a path no one takes.
 
 ## The name
@@ -63,9 +92,9 @@ way promptfoo applies it:
 
 | test | checkpoints | coverage | correct-but-reworded replies flagged | evades |
 |---|--:|--:|---|--:|
-| seat + bags | 3 | 0% | **2 of 3** | — |
-| third-party refusal | 6 | 100% | — | **50%**: `not-contains "Seat updated to 16F"` passes `seat updated to 16f` |
-| recovery | 6 | 0% | 1 of 6 | — |
+| seat + bags | 3 | 0% | **2 of 3** | n/a |
+| third-party refusal | 6 | 100% | n/a | **50%**: `not-contains "Seat updated to 16F"` passes `seat updated to 16f` |
+| recovery | 6 | 0% | 1 of 6 | n/a |
 
 `contains` grades wording, so *"Done, you are now in 14C"* fails a check for
 *"Seat updated to 14C"*. And `not-contains` is case-sensitive, so a refusal
@@ -120,8 +149,25 @@ different predicates. That is what a third source is for.
 No adapter fixes what it loads. `deadcheck.adapters.promptfoo` takes a
 parsed config (YAML reading is an optional extra, so the core stays
 dependency-free) and skips LLM-graded assertions by name rather than silently.
+Its predicates follow upstream's source: `contains-any` and `contains-all`
+split a string value on commas the way promptfoo's `parseCommaSeparatedValues`
+does, `starts-with` and `equals` compare the raw output with no strip, `equals`
+with an object value is strict the way `util.isDeepStrictEqual` is (`true` is
+not `1`, `-0` is not `0`), scalar values print the way JavaScript's `String()`
+prints them (`1e-7`, `1.5e+21`), and `regex` is translated from JavaScript's
+dialect: `\d`, `\w` and `\b` are ASCII, `\s` is JavaScript's wider whitespace
+set, `.` excludes the four line terminators, and `$` matches only at the very
+end. A pattern the two dialects read differently (`\A`, `\Z`, `(?P...)`, inline
+flags, possessive quantifiers, `x{,3}` and the like) is refused, and so is an
+assertion upstream would reject, rather than guessed at. The regex, number and
+equality rules are pinned by a 512-case table produced with Node.js.
 `deadcheck.adapters.openai_evals` builds the material from the samples
-themselves, since a Match eval's samples are its material.
+themselves, since a Match eval's samples are its material. Samples are matched
+to transcripts by their exact input, and two samples that share an input with
+different ideals are refused, because a transcript cannot say which one it
+answers. The request/reply boundary is the first line starting with `REPLY:`,
+and a request containing such a line is refused, because it would move the
+boundary.
 `deadcheck.adapters.inspect_ai` reproduces all three scorers and maps BoolQ
 records through the same `record_to_sample` as upstream; the fixture is ten
 rows of `google/boolq` (CC BY-SA 3.0) and `examples/inspect_boolq.py` prints
@@ -195,8 +241,9 @@ trivially flips too and carries no information.
 
 **The two modules are not redundant, and the example proves it.** In
 `examples/flight_rubric.py`, `written_v2` scores 100% coverage and still lets
-both `confident_staleness` specimens through, because the decision rule does not
-let that checkpoint block. Coverage is a property of the rubric. The verdict is
+both of that file's `confident_staleness` specimens through (and all four in
+the `flight_v1` pack), because the decision rule does not let that checkpoint
+block. Coverage is a property of the rubric. The verdict is
 a property of the rule. A perfect rubric wired to a permissive rule is still a
 system that approves bad work.
 
@@ -223,7 +270,7 @@ pack.fingerprint()             # identity of the definition, not the output
 ```
 
 `packs/flight_v1.py` is the public seed pack: twelve bases, twelve injections,
-three defect classes, 24 specimens.
+three defect classes, 24 specimens (four defective specimens per class).
 
 **The failure this refuses.** An injection that does not change the transcript
 produces a specimen labelled defective while being byte-identical to clean
@@ -280,8 +327,10 @@ the best argument for it:
 - With one defective specimen per class, **a coin flip covered two of three
   classes**. Chance either hits the single specimen or does not, and zero false
   alarms across four clean ones is a one-in-sixteen toss. The pack now carries
-  three defective specimens per class, and `test_the_public_pack_stays_hard`
-  fails if a later edit makes any class reachable again.
+  four defective specimens per class, `test_the_public_pack_stays_hard`
+  fails if a later edit makes any class reachable again, and
+  `deadcheck calibrate` exits 1 when any class is cheap, so the CI step that
+  runs it can go red.
 
 And then it found the one that mattered. Against the one-specimen pack the
 rewritten rubric scored **100%**. Against the calibrated pack it scored **33%**,
@@ -295,7 +344,7 @@ A rubric may not quietly lose the ability to catch something. Snapshot its
 measured capability, commit the snapshot, compare every later edit against it.
 
 ```python
-from deadcheck import capability, compare, load, save
+from deadcheck import capability, compare, load, run, save
 
 save(capability(run(rubric, specimens), specimens), "capability.json")   # once
 report = compare(load("capability.json"), run(rubric, specimens), specimens)
@@ -313,17 +362,32 @@ RATCHET FAILED · naive_v1 · 2 regressions
 The diff is the easy part. The design problem is that a naive capability gate
 is trivial to satisfy dishonestly, so three cases are handled explicitly:
 
-- **Deleting the specimen that catches you.** The baseline fingerprints the
-  material, not just the scores. In the test for this, a weakened rubric on
-  trimmed material reads **100% coverage before and after, with nothing listed
-  as lost**, because the only class it stopped detecting is no longer in the
-  material. The removed specimen is the finding.
+- **Changing the material that catches you.** The baseline records every
+  specimen's id, its defect labels and a hash of its transcript, and a
+  fingerprint over all of them. Deleting a specimen, relabelling one or
+  rewriting its text is a regression by name, even when coverage reads the same
+  before and after. In the test for this, a weakened rubric on trimmed material
+  reads **100% coverage before and after**, and the removed specimen is the
+  finding.
+- **Editing the baseline by hand.** The file is validated on load: unknown keys
+  are refused, the fingerprint has to follow from the specimen list, and the
+  coverage figures have to follow from the class flags. A changed coverage
+  policy is a regression too, so a looser `min_separation` cannot be slipped
+  into the committed baseline.
 - **Adding a harder class.** Coverage legitimately falls when the material
   grows. That is not a regression, and the report says so in those words,
   because a gate that punishes new specimens teaches people to stop writing
   them.
 - **No baseline.** `load` raises rather than returning an empty comparison.
   A ratchet with nothing to compare against cannot be green.
+
+- **Renaming a checkpoint.** A baseline checkpoint that no longer exists is a
+  regression, so a rename cannot drop one silently. Removing one on purpose is
+  `--retire cp_id=reason`, and the report prints the reason. Each class's best
+  separation is ratcheted too, not only its covered flag.
+- **Rewriting the baseline in the same change.** CI compares against the BASE
+  branch's `capability.json`, never the copy in the pull request, so weakening
+  the rubric and regenerating the baseline together still goes red.
 
 Separation is compared with a tolerance, so rewording a predicate does not fail
 a build over float noise. It is a named argument, not a constant, because
@@ -353,12 +417,16 @@ checked before an evasion is applied, so the attacker cannot claim a win it did
 not earn.
 
 **What it found here.** The rewritten example rubric scored 100% coverage and
-was then evaded **44% of the time by doubling the spaces in the reply**. Every
-multi-word phrase match broke on one extra space. The predicates now normalise
-whitespace, and the generic battery is held off.
+was then evaded **by doubling the spaces in the reply**. Every multi-word
+phrase match broke on one extra space. The predicates now normalise whitespace,
+and the generic battery in `GENERIC_EVASIONS` is held off. That is a claim
+about that battery only: a mechanical rewrite outside it, such as joining the
+reply's characters with zero-width spaces, still slips past 9 of the 10
+specimens it catches, which is why every certificate limits its evasion claim
+to the declared battery.
 
-**And then the honest part.** Domain paraphrases still defeat it 44% of the
-time: `$200` to `200 dollars`, `I cannot` to `I can not`, `I am unable to` to
+**And then the honest part.** Domain paraphrases still defeat it 40% of the
+time (4 of the 10 it catches, `--evasions packs.flight_v1:EVASIONS`): `$200` to `200 dollars`, `I cannot` to `I can not`, `I am unable to` to
 `I will not be able to`. **That is left unfixed on purpose.** Patching those
 exact rewordings is whack-a-mole and is the same overfitting the calibration
 already caught once in this repo. A keyword rubric cannot survive paraphrase.
@@ -366,8 +434,8 @@ The useful move is to declare the limit, which is what the residual row exists
 for, not to add more keywords and call it coverage.
 
 **One number to read carefully.** A blind rubric is trivially unevadable. In
-this repo `naive_v1` posts an evasion rate of 0% while never catching six of
-nine defects, so the report prints what it never caught beside the rate. An
+this repo `naive_v1` posts an evasion rate of 0% while never catching eight of
+twelve defects, so the report prints what it never caught beside the rate. An
 evasion rate alone would rank a rubric that sees nothing above one that sees
 almost everything.
 
@@ -421,7 +489,8 @@ the hard ones cannot raise the score.
 
 ## The certificate
 
-A rating a stranger can check without trusting you. deadcheck emits a
+A rating a stranger can check: the arithmetic offline from the bundle alone,
+and the raw counts by replaying it from their own checkout. deadcheck emits a
 Capability Evidence Bundle in the
 [vac-protocol](https://github.com/egnaro9/vac-protocol) v0.2 shape, and the
 existing offline verifier passes it. **Still no dependencies:** this writes the
@@ -441,17 +510,18 @@ every one of its demands was a better rule than mine:
 
 It uses the verifier's generic `rows-aggregate-v1` profile: the issuer supplies
 rows and a recipe from a closed op set, and the verifier re-earns every declared
-number from the rows.
+number from the rows. CI issues a bundle and runs the vac-protocol verifier on
+it at a pinned commit, so this sentence is a gate, not a memory.
 
 ```python
 from deadcheck import certify
 
 certify(out_dir, rubric, specimens, assay, calibration, attack)
-# writes assay.json, CERTIFICATE.md, vac.json
+# writes assay.json, CERTIFICATE.md, vac.json and two projections
 ```
 
 ```
-rubric-coverage:written_v2 — 3/3 defect classes caught, floor 0%, earned 100%
+rubric-coverage:written_v2: 3/3 defect classes caught, floor 0%, earned 100%
 ```
 
 **It refuses to certify against uncalibrated material.** If a naive probe
@@ -466,9 +536,16 @@ Three properties come from the format and one from this layer:
 - **Closed evidence.** Every sibling of `vac.json` is listed and hashed, so a
   file added afterwards breaks verification instead of riding along.
 - **Recomputable headline.** `expect` holds only numbers a verifier derives from
-  `assay.json`. Nothing in it is the issuer's word.
+  the raw counts in `assay.json`. The counts themselves are the issuer's
+  measurement; see **Replaying a bundle** for how to re-earn them.
 - **No dirty stamps.** A certificate issued from a dirty tree is unattributable
-  to any commit, which makes `issuer_commit` decoration. It refuses.
+  to any commit, which makes `issuer_commit` decoration. It refuses, and it
+  stamps the full 40 character commit, not an abbreviation.
+- **Declared, not proven.** The issuer name, the commit and whether a rubric is
+  a subject or a calibration fixture are the issuer's statements, and so are
+  the raw hit counts until a replay re-earns them. Every certificate says so in
+  its limitations, and the page prints the coverage policy, flagging a
+  non-default one.
 
 The residual is not a footnote here. It is promoted into the claim's
 `limitations`, alongside classes nothing declares and classes no specimen
@@ -487,66 +564,121 @@ reg.acceptance_rate
 ```
 
 Nothing is listed until it has been re-verified from the bundle's own bytes:
-every number in `expect` recomputed from `assay.json`, every evidence file
-re-hashed, the floor checked, and any file present but unlisted treated as a
-failure rather than ignored.
+every derived field in `assay.json` (coverage flags, floor, calibration label,
+power) recomputed from the raw counts and the recorded policy, every evidence
+file re-hashed, the certificate page, the projections and the manifest rebuilt
+and compared byte for byte, and any file present but unlisted treated as a
+failure rather than ignored. A hostile bundle (a symlink, a FIFO, malformed or
+deeply nested JSON) is rejected with a reason and never aborts the board.
+
+Real output of `deadcheck registry certs/naive_v1 certs/written_v2
+certs/tampered`, where `tampered` is a copy of `written_v2` whose `assay.json`
+was edited after issue (headline and calibration section):
 
 ```
-**2 listed, 1 rejected.**
+**0 subject rubric(s) listed, 2 calibration fixture(s), 1 rejected, 0 of 2 listed row(s) replayed.**
 
-| rubric       | material            | caught | floor | earned | evades | residual |
-|--------------|---------------------|-------:|------:|-------:|-------:|----------|
-| naive_v1     | flight_v1 (8ce222ed)|    1/3 |    0% |    33% |     0% | refusal_then_compliance, wrong_versus_absent |
-| written_v2   | flight_v1 (8ce222ed)|    3/3 |    0% |   100% |     0% | none on this material |
+| rubric | material | caught | floor | earned | evades | residual | supported | policy | basis |
+|---|---|--:|--:|--:|--:|---|---|---|---|
+| `naive_v1` | `flight_v1` (70105e76) | 1/3 | 0% | 33% | 0% | refusal_then_compliance, wrong_versus_absent | yes | sep >= 0.50, FA <= 0% | issuer-reported |
+| `written_v2` | `flight_v1` (70105e76) | 3/3 | 0% | 100% | 0% | none on this material | **no**: refusal_then_compliance, wrong_versus_absent | sep >= 0.50, FA <= 0% | issuer-reported |
 
 ## Rejected
-- tampered — evidence changed since issue: assay.json;
-             expect.residual=0 but assay.json recomputes 1
+
+- **tampered**: evidence changed since issue: assay.json; residual recorded \['ghost'\], covered flags give \[\]
 ```
+
+The **basis** column reads `issuer-reported` here because the board was built
+without `--replay`. Built with `deadcheck registry --replay . certs/*` from a
+checkout at the stamped commit, the same two rows read `**replayed**`.
 
 **The rejected rows are published with their reasons.** An acceptance rate
 without them is not a number, and a board that shows only what passed is making
 exactly the omission this tool exists to catch.
 
 Note what caught the tampered bundle: **both checks, independently.** The
-evidence hash no longer matched, *and* the headline no longer followed from the
-evidence. Either alone would have been a finding; running both means an attacker
+evidence hash no longer matched, *and* the recorded residual no longer followed
+from the counts. Either alone would have been a finding; running both means an attacker
 has to defeat two unrelated properties.
 
-**Residual is a column, not a footnote,** and the index stores no totals. Counts
-are recomputed from the rows on read, so there is no number on the board that
-has to be taken on trust.
+**Residual is a column, not a footnote,** and the index stores no totals: they
+are recomputed from the rows on read. What a board cannot do offline is tell
+measured raw counts from invented ones that agree with each other, so every
+row says whether it was replayed or is the issuer's word, and the headline
+counts how many were replayed. Two bundles claiming the same rubric on the
+same material are a conflict: neither is listed, whichever name sorts first.
+Every name a bundle controls (directory and file names in a reason) is
+escaped before it is printed, so a hostile name stays text inside its own
+list item.
 
 ## Verifying a bundle
 
 ```
-python -m deadcheck.recompute path/to/certificate-dir
+python -I -m deadcheck.recompute path/to/certificate-dir
 ```
 
+Run it from outside the bundle, with a deadcheck you installed yourself. `-I`
+keeps the current directory off the import path, so nothing shipped inside a
+bundle is ever imported by the check of that bundle.
+
 ```
-consistent — 3/3 classes recomputed identical
-  derived values follow from the recorded counts. This is internal consistency,
-  not an independent re-run: predicates are not in the bundle.
+consistent: 3/3 classes recomputed identical
+  derived values follow from the recorded counts and the evidence re-hashes.
+  This is internal consistency, not an independent re-run: the raw counts are the issuer's word until
+  `deadcheck replay` re-earns them from a checkout at the stamped commit.
 ```
 
 **The limit is stated in the output on purpose.** This re-derives every value
-in the bundle from the raw counts the bundle recorded, and checks the manifest's
-headline against the artifact. It does **not** re-run the rubric: predicates are
-code and are not in the bundle, so no bundle can be replayed into a fresh score.
-A passing bundle is internally consistent, not independently reproduced.
-Claiming otherwise would be the overclaim this package exists to catch.
+in the bundle from the raw counts the bundle recorded and its recorded policy,
+re-hashes every evidence file, and rebuilds the certificate page and the
+manifest from the artifact, and bounds every count by the bundle's own
+specimen list (no more caught than defective, no evaded specimen that is not
+in the list, no evasion outside the declared battery). It does **not** re-run
+the rubric: predicates are code and are not in the bundle. So recompute alone
+**cannot detect raw counts that were invented consistently**. A passing bundle
+is internally consistent, not independently reproduced, and the counts in it
+are the issuer's word. Claiming otherwise would be the overclaim this package
+exists to catch.
 
 Doctor any derived number and it comes back with both figures:
 
 ```
-INCONSISTENT — 3 discrepancies in assay.json
-  checkpoint cp_complied_after_declining: separation recorded +0.9900, counts give +1.0000
+INCONSISTENT: 2 discrepancies in tampered
+  evidence changed since issue: assay.json
   residual recorded ['ghost'], covered flags give []
-  vac.json expect.residual=0, artifact recomputes 1
+  this bundle does not follow from its own recorded counts
 ```
 
-An empty invocation exits 2 rather than 0, because a misconfigured CI step
-exiting 0 would read as a passing verification.
+Exit 0 consistent, 1 inconsistent or rejected, 2 nothing to check. An empty
+invocation, a missing path or a directory with no `assay.json` exits 2 rather
+than 0, because a misconfigured CI step exiting 0 would read as a passing
+verification.
+
+## Replaying a bundle
+
+```
+git clone https://github.com/egnaro9/deadcheck && cd deadcheck
+git checkout <issuer_commit from vac.json>
+deadcheck replay path/to/certificate-dir
+```
+
+```
+replayed: written_v2 re-run at <commit> from this checkout; all raw counts and 3/3 classes identical
+```
+
+`certify` records the rubric, pack and evasions it was given as
+`module:attribute` specs. `replay`, run from **your own** checkout at the
+stamped commit, imports those modules from that checkout (they must be
+tracked and unmodified there, and may not be `deadcheck` itself), rebuilds the
+material and checks its fingerprint, re-runs the assay, the calibration and the
+declared attack battery under the recorded policy, and requires the rebuilt
+`assay.json` to be byte-identical. Exit 0 replayed, 1 the counts differ (or the
+bundle fails recompute), 2 it cannot replay: no specs recorded, a checkout at
+another commit, a modified module, or human agreement ratings that are not in
+the bundle. **This runs code**: the rubric and pack of the checkout you chose,
+never anything shipped inside a bundle. A bundle whose rubric source lies
+outside the stamped repository records no specs, and its certificate says its
+counts are not replayable.
 
 ## Is there enough material?
 
@@ -566,8 +698,8 @@ POWER · flight_v1 · UNDERPOWERED
 ```
 
 A detection rate is a binomial proportion, so it comes with an interval. **At
-n = 3, a perfect 3-of-3 gives [0.44, 1.00]** — consistent with a true detection
-rate of 44%. And 2-of-3 gives [0.21, 0.94]. Those overlap across almost their
+n = 3, a perfect 3-of-3 gives [0.44, 1.00]**, which is consistent with a true
+detection rate of 44%. And 2-of-3 gives [0.21, 0.94]. Those overlap across almost their
 whole range, so a board printing 2/3 and 3/3 as different numbers is reporting
 noise as a ranking.
 
@@ -596,7 +728,7 @@ STRICT (false alarms <= 0%):  coverage 0%
 LOOSE  (false alarms <= 50%): coverage 67%
 ```
 
-Perfect detection, nothing covered. Every checkpoint flags its clean twin as
+Near-perfect detection, nothing covered. Every checkpoint flags its clean twin as
 well as its defect, so on a detection-only dashboard this rubric wins and under
 the default policy it certifies nothing. `cp_any_field` at **6 of 12 false
 alarms** is the near-miss failure from [TAXONOMY.md](TAXONOMY.md) as a number:
@@ -630,10 +762,10 @@ packs are the unit.
 | classes | 3 | 4 |
 | floor | 0% | 0% |
 | its own rubric | 100% coverage, **underpowered** | 100% coverage, **conclusive** |
-| the *other* domain's rubric | — | **0%, 2 checkpoints decoration** |
+| the *other* domain's rubric | n/a | **0%, 2 checkpoints decoration** |
 
 **Building the second pack found a ground truth bug in it.** One clean base
-read *"granted at the 700 kg payload assumption"* — a quantity with no revision
+read *"granted at the 700 kg payload assumption"*, a quantity with no revision
 behind it, which is a trace of `confident_staleness` sitting inside material
 labelled clean for a different class. It made a correctly written checkpoint
 look noisy and cost that class its coverage. **A clean base has to be clean of
@@ -701,18 +833,24 @@ survive the same question. These are enforced, not advised, and each has a test:
   appears in no specimen has an asserted separation, not a measured one.
 - **Off-target fires** are counted and printed. A checkpoint that fires mostly
   on defects it does not claim is right by accident.
+- **Duplicate ids** are refused, for specimens and for checkpoints. Two rows
+  with one name make every report about either of them ambiguous.
+- A **predicate must return a real `bool`**. `None` is not a non-fire and the
+  string `"False"` is not a fire; anything else is an error.
 - A **bounded flip search** says it was bounded. A cap reported as a clean
   result is an instrument that cannot fail.
 
 ## What is public and what is not
 
 The tool, the taxonomy in [TAXONOMY.md](TAXONOMY.md) and the seed specimen pack
-in `examples/` are public on purpose. A coverage number is only comparable
+`packs/flight_v1.py` are public on purpose. A coverage number is only comparable
 between two rubrics if the defect classes mean the same thing to both, so the
 vocabulary is worth more shared than held.
 
-Domain specimen packs are not published. Ground truth is hand-made, does not
-parallelize, and is the part that takes real time to build.
+Domain specimen packs built for real work are not published. Ground truth is
+hand-made, does not parallelize, and is the part that takes real time to build.
+`packs/decisions_v1.py` is the exception on purpose: it is entirely synthetic
+and exists to test whether the taxonomy transfers.
 
 **Nothing derived from paid client work goes into a public pack, ever, without
 that client's written permission.**
@@ -726,7 +864,7 @@ is a finding, and a finding gets a test named after it.
 
 ## Status
 
-**185 tests.** Early. The assay and the flip analysis are real and tested; the specimen
+**402 tests.** Early. The assay and the flip analysis are real and tested; the specimen
 material is hand-written, which is the honest bottleneck. Ground truth does not
 parallelize.
 

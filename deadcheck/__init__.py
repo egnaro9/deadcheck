@@ -5,7 +5,8 @@ so the same rubric and the same specimens always produce the same three numbers:
 separation per checkpoint, coverage per defect class, and the residual.
 """
 
-from .assay import Assay, CheckpointResult, ClassResult, run
+from .assay import Assay, CheckpointResult, ClassResult, class_verdict, run
+from .bundle import check_bundle
 from .fragility import (DecisionRule, FlipReport, at_most, blocking,
                         no_checkpoint_fired, what_flips)
 from .power import ClassPower, PowerReport, power, required_n, wilson
@@ -27,10 +28,10 @@ from .model import (AssayError, Checkpoint, CoveragePolicy, Rubric, Specimen,
                     SpecimenSet, defect_classes)
 from .report import markdown
 
-__version__ = "0.1.0"
+__version__ = "0.3.0"
 
 __all__ = [
-    "Assay", "AssayError", "Checkpoint", "CheckpointResult", "ClassResult",
+    "Assay", "AssayError", "check_bundle", "class_verdict", "Checkpoint", "CheckpointResult", "ClassResult",
     "ARTIFACT", "ClassPower", "PROFILE", "PowerReport", "Registry", "Rejection", "Row", "SUBSTANTIAL",
     "VAC_VERSION", "AgreementResult", "AttackReport", "Base", "Calibration",
     "RaterCheck", "Rating", "CoveragePolicy", "Evaded", "Evasion",

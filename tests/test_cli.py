@@ -68,7 +68,7 @@ def test_certify_and_then_recompute_and_registry(tmp_path, capsys):
 
     out = tmp_path / "certs" / "written_v2"
     assert main(["certify", "--pack", PACK, "--rubric", RUBRIC,
-                 "--out", str(out), "--cert-root", str(tmp_path),
+                 "--out", str(out), "--cert-root", str(tmp_path / "certs"),
                  "--repo", str(repo)]) == 0
     assert (out / "vac.json").exists()
     capsys.readouterr()

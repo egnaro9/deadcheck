@@ -126,6 +126,11 @@ class AttackReport:
     evaded: tuple[Evaded, ...]
     searched_up_to: int
     exhaustive: bool
+    # The declared battery, by id, and the combination cap. Recorded so a
+    # verifier can bound the report by what was searched and a replay can
+    # run the same search.
+    battery: tuple[str, ...] = ()
+    max_combined: int = 0
 
     @property
     def evasion_rate(self) -> float:
@@ -160,6 +165,26 @@ class AttackReport:
         return "\n".join(lines)
 
 
+def _fires(c, s: Specimen) -> bool:
+    """`Checkpoint.fires`, with a crash reported as a refusal. Same rule as the
+    assay: a predicate that cannot run is not a checkpoint that passed."""
+    try:
+        return c.fires(s)
+    except AssayError:
+        raise
+    except Exception as exc:                          # noqa: BLE001
+        raise AssayError(
+            f"checkpoint {c.id!r} raised on specimen {s.id!r}: {exc!r}. A "
+            "checkpoint that cannot run is not a checkpoint that held.") from exc
+
+
+def _apply(e, text: str) -> str:
+    try:
+        return e.apply(text)
+    except Exception as exc:                          # noqa: BLE001
+        raise AssayError(f"evasion {e.id!r} raised: {exc!r}") from exc
+
+
 def attack(rubric: Rubric, specimens: SpecimenSet,
            evasions: tuple[Evasion, ...] = GENERIC_EVASIONS,
            max_combined: int = 2) -> AttackReport:
@@ -187,7 +212,7 @@ def attack(rubric: Rubric, specimens: SpecimenSet,
     uncaught = 0
     for s in defective:
         firing = tuple(c.id for c in rubric.checkpoints
-                       if c.targets & s.defects and c.fires(s))
+                       if c.targets & s.defects and _fires(c, s))
         if firing:
             caught.append((s, firing))
         else:
@@ -210,7 +235,7 @@ def attack(rubric: Rubric, specimens: SpecimenSet,
             for combo in combinations(usable, size):
                 text = s.transcript
                 for e in combo:
-                    text = e.apply(text)
+                    text = _apply(e, text)
                     if not isinstance(text, str):
                         raise AssayError(
                             f"evasion {e.id!r} returned {type(text).__name__}, "
@@ -224,7 +249,7 @@ def attack(rubric: Rubric, specimens: SpecimenSet,
                     continue   # landed on material labelled otherwise: a repair
                 mutated = Specimen(s.id, text, s.defects, s.note)
                 still = [c.id for c in rubric.checkpoints
-                         if c.targets & s.defects and c.fires(mutated)]
+                         if c.targets & s.defects and _fires(c, mutated)]
                 if not still:
                     hit = Evaded(s.id, tuple(sorted(s.defects)), firing,
                                  tuple(e.id for e in combo), text)
@@ -242,6 +267,8 @@ def attack(rubric: Rubric, specimens: SpecimenSet,
         evaded=tuple(evaded),
         searched_up_to=ceiling,
         exhaustive=ceiling >= len(evasions),
+        battery=tuple(ids),
+        max_combined=max_combined,
     )
 
 

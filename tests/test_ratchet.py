@@ -91,7 +91,8 @@ def test_a_schema_skew_cannot_pass(tmp_path):
     p = tmp_path / "b.json"
     cap = base()
     cap["schema"] = 99
-    save(cap, p)
+    import json
+    p.write_text(json.dumps(cap))
     with pytest.raises(AssayError, match="speaks"):
         load(p)
 
@@ -121,4 +122,7 @@ def test_a_policy_change_is_surfaced_not_swallowed():
                                                max_false_alarm_rate=0.3))
     rep = compare(base(), loose, BASE_SET)
     assert rep.policy_changed
-    assert "different questions" in rep.summary()
+    # A regression, not a warning: covered flags recorded under one policy
+    # say nothing under another, and a hand-loosened baseline used to pass.
+    assert not rep.ok
+    assert "coverage policy differs" in rep.summary()

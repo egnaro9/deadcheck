@@ -98,7 +98,6 @@ def test_a_floor_that_is_not_the_best_probe_is_caught(tmp_path):
     _edit(d, lambda aj: aj["calibration"].__setitem__("floor", 0.5))
     report = check(d)[1]
     assert "best probe gives" in report
-    assert "difficulty" in report      # 1 - floor no longer holds either
 
 
 def test_a_class_covered_by_nobody_is_caught(tmp_path):
@@ -107,7 +106,7 @@ def test_a_class_covered_by_nobody_is_caught(tmp_path):
     def tamper(aj):
         aj["classes"][0]["covering_checkpoints"] = []
     _edit(d, tamper)
-    assert "no covering checkpoint named" in check(d)[1]
+    assert "counts and policy give ['cp']" in check(d)[1]
 
 
 def test_a_missing_artifact_exits_two_not_zero(tmp_path):

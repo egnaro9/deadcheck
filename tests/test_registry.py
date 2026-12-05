@@ -70,7 +70,7 @@ def test_an_edited_assay_is_rejected_twice_over(tmp_path):
     row, reasons = verify(d)
     assert row is None
     assert any("evidence changed since issue" in r for r in reasons)
-    assert any("recomputes" in r for r in reasons)
+    assert any("covered flags give" in r for r in reasons)
 
 
 def test_a_file_smuggled_in_after_issue_is_rejected(tmp_path):
@@ -78,7 +78,7 @@ def test_a_file_smuggled_in_after_issue_is_rejected(tmp_path):
     (d / "extra.txt").write_text("rode along")
     row, reasons = verify(d)
     assert row is None
-    assert any("not in evidence" in r for r in reasons)
+    assert any("unexpected file in bundle: extra.txt" in r for r in reasons)
 
 
 def test_a_bundle_with_no_checks_verifies_nothing_and_is_refused(tmp_path):
@@ -88,13 +88,13 @@ def test_a_bundle_with_no_checks_verifies_nothing_and_is_refused(tmp_path):
     (d / "vac.json").write_text(json.dumps(man, indent=1) + "\n")
     row, reasons = verify(d)
     assert row is None
-    assert any("nothing in this bundle is verifiable" in r for r in reasons)
+    assert any("results (summary or expect) do not" in r for r in reasons)
 
 
 def test_a_missing_vac_is_not_a_certificate(tmp_path):
     d = _issue(tmp_path)
     (d / "vac.json").unlink()
-    assert verify(d) == (None, ("no vac.json",))
+    assert verify(d) == (None, ("missing: vac.json",))
 
 
 def test_an_empty_registry_is_refused():
@@ -112,7 +112,7 @@ def test_rejections_are_published_with_reasons(tmp_path):
     assert reg.accepted == 1 and len(reg.rejected) == 1
     assert reg.acceptance_rate == 0.5
     md = render_markdown(reg)
-    assert "## Rejected" in md and "`bad`" in md
+    assert "## Rejected" in md and "- **bad**:" in md
 
 
 def test_uncalibrated_rows_are_marked_on_the_board(tmp_path):

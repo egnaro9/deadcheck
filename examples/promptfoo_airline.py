@@ -10,7 +10,8 @@ So: one sub-pack per test, one adapted rubric per test, assayed separately.
 What remains after that is promptfoo's rubric's own behaviour.
 
 Run:  python examples/promptfoo_airline.py path/to/promptfooconfig.yaml
-      (needs pyyaml: pip install 'deadcheck[promptfoo]')
+      (needs pyyaml: pip install -e '.[promptfoo]' from a checkout, or
+       pip install 'deadcheck[promptfoo] @ git+https://github.com/egnaro9/deadcheck')
 """
 
 from __future__ import annotations
@@ -68,4 +69,9 @@ def main(cfg_path: str) -> int:
 
 
 if __name__ == "__main__":
+    if len(sys.argv) != 2:
+        print("usage: python examples/promptfoo_airline.py path/to/promptfooconfig.yaml\n"
+              "  the config is promptfoo's examples/openai-agents/promptfooconfig.yaml",
+              file=sys.stderr)
+        raise SystemExit(2)
     raise SystemExit(main(sys.argv[1]))

@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "deadcheck"
-version = "0.1.0"
+version = "0.3.0"
 description = "Measure what a rubric can and cannot see: separation, coverage, and the residual."
 readme = "README.md"
 license = { file = "LICENSE" }
@@ -17,6 +17,7 @@ classifiers = [
   "License :: OSI Approved :: MIT License",
   "Programming Language :: Python :: 3.11",
   "Programming Language :: Python :: 3.12",
+  "Programming Language :: Python :: 3.13",
   "Topic :: Software Development :: Testing",
 ]
 

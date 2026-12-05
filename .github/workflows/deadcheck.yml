@@ -8,16 +8,28 @@ on:
   pull_request:
   workflow_dispatch:
 
+# Nothing here writes to the repository, so nothing here may.
+permissions:
+  contents: read
+
+# Every pip install in every job is held to exact versions.
+env:
+  PIP_CONSTRAINT: ci/constraints.txt
+
 jobs:
   suite:
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
-        python-version: ["3.11", "3.12"]
+        python-version: ["3.11", "3.12", "3.13"]
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      # Actions are pinned to full commit SHAs (tag in the comment). A moved
+      # tag must not be able to change what this gate runs.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: ${{ matrix.python-version }}
       - name: Install (stdlib-only core plus pytest)
@@ -37,10 +49,13 @@ jobs:
           python -m venv "$RUNNER_TEMP/wheelvenv"
           "$RUNNER_TEMP/wheelvenv/bin/python" -m pip install -q dist/deadcheck-*.whl
           cd "$RUNNER_TEMP" && ./wheelvenv/bin/python -c \
-            "import deadcheck.adapters.promptfoo, deadcheck.adapters.openai_evals, deadcheck.adapters.inspect_ai"
+            "import deadcheck.cli, deadcheck.replay, deadcheck.textsafe, deadcheck.adapters.promptfoo, deadcheck.adapters.openai_evals, deadcheck.adapters.inspect_ai"
+          # and the console script a user actually types
+          ./wheelvenv/bin/deadcheck --help > /dev/null
       - name: README's advertised test count must match the suite
+        # Pinned to a commit of another repo, not its moving HEAD.
         run: |
-          python -m pip install git+https://github.com/egnaro9/readme-test-count
+          python -m pip install 'git+https://github.com/egnaro9/readme-test-count@6e8a0f2ede656257e65f124d95eaf438d06d3001'
           readme-test-count .
 
       # Each step below is a SEPARATE gate on purpose. Folded into one command
@@ -48,34 +63,112 @@ jobs:
       # reason for four conditions is most of the way to a gate that reports
       # none.
       - name: The seed pack must stay hard
+        # exits 1 when any defect class is cheap
         run: deadcheck calibrate --pack packs.flight_v1:FLIGHT_V1
 
       - name: The sample must support its own verdicts
+        # Non-blocking TODAY for the FINDING only (exit 1): two classes are
+        # honestly underpowered at n=4 and growing the pack is tracked work,
+        # not a reason to make the gate lie. Exit 2, the tool failing to run,
+        # still fails the job.
         run: |
+          set +e
           deadcheck power --pack packs.flight_v1:FLIGHT_V1 \
                           --rubric examples.flight_rubric:written_v2
-        # Non-blocking TODAY and labelled as such: two classes are honestly
-        # underpowered at n=4 and growing the pack is tracked work, not a
-        # reason to make the gate lie.
-        continue-on-error: true
+          rc=$?
+          if [ "$rc" -gt 1 ]; then exit "$rc"; fi
+          if [ "$rc" -eq 1 ]; then echo "::warning::power: underpowered verdicts (tracked)"; fi
 
       - name: The rubric must not be evadable by mechanical rewriting
         run: |
           deadcheck attack --pack packs.flight_v1:FLIGHT_V1 \
                            --rubric examples.flight_rubric:written_v2
 
-  ratchet:
-    # Capability may not silently regress. The baseline is committed, so a
-    # drop fails here with the NAME of what stopped being detected.
+  bundles:
+    # The README's certify, recompute and registry workflow, run as printed,
+    # plus the external vac-protocol verifier at a pinned commit. Then one
+    # bundle is edited after issue and both verifiers must reject it.
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: "3.12"
       - run: python -m pip install -e '.[test]'
-      - name: Detection capability must not drop
+      - name: Issue two certificates in a row from a clean tree
         run: |
-          deadcheck ratchet --pack packs.flight_v1:FLIGHT_V1 \
-                            --rubric examples.flight_rubric:written_v2 \
-                            --baseline capability.json
+          deadcheck certify --pack packs.flight_v1:FLIGHT_V1 \
+                            --rubric examples.flight_rubric:written_v2 --out certs/written
+          deadcheck certify --pack packs.flight_v1:FLIGHT_V1 \
+                            --rubric examples.flight_rubric:naive_v1 --out certs/naive
+      - name: Both verify, with no issuer code on the path
+        run: |
+          cd "$RUNNER_TEMP"
+          python -I -m deadcheck.recompute "$GITHUB_WORKSPACE/certs/written" "$GITHUB_WORKSPACE/certs/naive"
+          cd "$GITHUB_WORKSPACE" && deadcheck registry certs/*
+      - name: Both replay from this checkout at the stamped commit
+        # Re-runs each bundle's rubric on its pack and requires every count
+        # to match; the board must then mark both rows replayed.
+        run: |
+          deadcheck replay certs/written certs/naive
+          deadcheck registry --replay . certs/* > "$RUNNER_TEMP/board.md"
+          grep -c '| \*\*replayed\*\* |' "$RUNNER_TEMP/board.md" | grep -qx 2
+      - name: The vac-protocol verifier passes them (pinned commit)
+        run: |
+          git clone -q https://github.com/egnaro9/vac-protocol "$RUNNER_TEMP/vac"
+          git -C "$RUNNER_TEMP/vac" checkout -q 33a274315b7ad18bed356879a21e8dd06446690b
+          cd "$RUNNER_TEMP/vac"
+          python -m vac.verify "$GITHUB_WORKSPACE/certs/written"
+          python -m vac.verify "$GITHUB_WORKSPACE/certs/naive"
+      - name: An edited bundle is rejected by both of ours
+        # The edit is made in Python and ASSERTED: a sed that matched nothing
+        # would leave the bundle intact and this step would test nothing.
+        run: |
+          python - <<'EOF'
+          import json, pathlib
+          p = pathlib.Path("certs/written/assay.json")
+          before = p.read_text()
+          aj = json.loads(before)
+          assert aj["residual"] == [], aj["residual"]
+          aj["residual"] = ["ghost"]
+          p.write_text(json.dumps(aj, indent=1, sort_keys=True) + "\n")
+          assert p.read_text() != before and '"ghost"' in p.read_text()
+          EOF
+          # Rejected means exit 1 WITH the reason, not any nonzero exit: a
+          # crash must not pass for a rejection.
+          set +e
+          python -I -m deadcheck.recompute certs/written > "$RUNNER_TEMP/rc.txt"; rc=$?
+          [ "$rc" -eq 1 ] && grep -q "^INCONSISTENT: .* in written" "$RUNNER_TEMP/rc.txt" || exit 1
+          deadcheck registry certs/* > "$RUNNER_TEMP/reg.txt"; rc=$?
+          [ "$rc" -eq 1 ] && grep -q "^- \*\*written\*\*: evidence changed since issue" "$RUNNER_TEMP/reg.txt" || exit 1
+
+  ratchet:
+    # Capability may not silently regress. The comparison baseline is the
+    # BASE branch's capability.json (on a push, the previous commit's), never
+    # the one in the change under test: a PR that weakens the rubric and
+    # rewrites the baseline in the same diff must still go red. A
+    # hand-edited baseline is refused on load.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.12"
+      - run: python -m pip install -e '.[test]'
+      - name: Fetch the base branch's baseline
+        env:
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          if [ -n "$BASE_REF" ]; then
+            git fetch --no-tags --depth=1 origin "refs/heads/$BASE_REF"
+            git show FETCH_HEAD:capability.json > "$RUNNER_TEMP/base-capability.json"
+          else
+            git show HEAD^:capability.json > "$RUNNER_TEMP/base-capability.json"
+          fi
+      - name: Detection capability must not drop against the base
+        run: python ci/ratchet_against_base.py "$RUNNER_TEMP/base-capability.json"
