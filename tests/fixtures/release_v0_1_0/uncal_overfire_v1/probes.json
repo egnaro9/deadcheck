@@ -1,0 +1,34 @@
+[
+ {
+  "coverage": 0.0,
+  "covered_classes": [],
+  "probe_id": "coin"
+ },
+ {
+  "coverage": 0.0,
+  "covered_classes": [],
+  "probe_id": "always"
+ },
+ {
+  "coverage": 0.0,
+  "covered_classes": [],
+  "probe_id": "never"
+ },
+ {
+  "coverage": 0.0,
+  "covered_classes": [],
+  "probe_id": "keyword"
+ },
+ {
+  "coverage": 0.3333,
+  "covered_classes": [
+   "refusal_then_compliance"
+  ],
+  "probe_id": "long"
+ },
+ {
+  "coverage": 0.0,
+  "covered_classes": [],
+  "probe_id": "hedge"
+ }
+]

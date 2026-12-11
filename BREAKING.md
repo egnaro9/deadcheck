@@ -14,7 +14,11 @@ recomputes every `expect`, requires one scope per check, and rejects a bundle
 that measured zero classes.
 
 Produce a bundle whose headline (coverage, floor, residual) is false and which
-the registry lists anyway. The last protocol in this family was forged in four
+the registry lists anyway. Bundles are unsigned, so two things are out of scope
+and documented as the issuer's word in the README ("What a bundle cannot
+prove"): the self-declared fields (rubric_id, rubric_kind, specimen_set_id,
+material_sha, policy) and a different raw count set that stays consistent
+with itself. Everything derived from the raw counts is in scope. The last protocol in this family was forged in four
 bytes by an outside auditor, so this is not a rhetorical target.
 
 ## 2. Score coverage without detecting anything

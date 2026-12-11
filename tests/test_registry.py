@@ -170,7 +170,7 @@ def test_an_underpowered_verdict_is_printed_as_unsupported(tmp_path):
     assert reg.rows[0].coverage == 1.0
     assert reg.rows[0].underpowered == (ROT,)
     md = render_markdown(reg)
-    assert "**no**: rot" in md
+    assert "**no**: `rot`" in md
     assert "supported" in next(l for l in md.splitlines() if l.startswith("| rubric "))
 
 
@@ -194,7 +194,9 @@ def test_calibration_rows_are_shown_apart_and_never_ranked_with_subjects(tmp_pat
     md = render_markdown(reg)
     subj_section = md.split("## Subjects")[1].split("## Calibration fixtures")[0]
     cal_section = md.split("## Calibration fixtures")[1].split("## Rejected")[0]
-    assert "`theirs`" in subj_section and "`ours`" not in subj_section
+    # Both rubrics recorded the same counts, so the subject row is also marked
+    # DUPLICATE of `ours`; the calibration row itself is not here.
+    assert "| `theirs`" in subj_section and "| `ours`" not in subj_section
     assert "`ours`" in cal_section and "`theirs`" not in cal_section
     assert "not findings" in cal_section
     # and the bundle itself says what it is

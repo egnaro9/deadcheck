@@ -21,6 +21,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
+from . import exact
 from .model import (AssayError, Checkpoint, CoveragePolicy, Rubric, Specimen,
                     SpecimenSet)
 
@@ -123,6 +124,8 @@ def run(rubric: Rubric, specimens: SpecimenSet,
         for s in specimens.specimens:
             try:
                 fired[(c.id, s.id)] = c.fires(s)
+            except AssayError:
+                raise
             except Exception as exc:                     # noqa: BLE001
                 # A predicate that raises is a broken instrument, not a verdict.
                 # Scoring it as "did not fire" would quietly turn a crash into a
@@ -165,7 +168,13 @@ def run(rubric: Rubric, specimens: SpecimenSet,
             sep = rate - r.false_alarm_rate
             if sep > best or (sep == best and hits > best_hits):
                 best, best_hits = sep, hits
-            if sep >= policy.min_separation and r.false_alarm_rate <= policy.max_false_alarm_rate:
+            # binary64 AND the stated decimal rule in exact arithmetic, so a
+            # class is never "covered" unless the printed rule is true.
+            if (sep >= policy.min_separation
+                    and r.false_alarm_rate <= policy.max_false_alarm_rate
+                    and exact.covers(hits, len(carriers), r.fired_on_clean,
+                                     r.n_clean, policy.min_separation,
+                                     policy.max_false_alarm_rate)):
                 covering.append(c.id)
 
         missed = tuple(s.id for s in carriers

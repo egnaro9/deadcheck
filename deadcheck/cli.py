@@ -56,12 +56,33 @@ def load(spec: str) -> Any:
 
 def _material(spec: str):
     """A --pack may name a Pack or an already-built SpecimenSet."""
+    from .model import SpecimenSet
     obj = load(spec)
     if isinstance(obj, type):
         raise AssayError(
             f"{spec!r} names the class {obj.__name__}, not an instance of it. "
             "A pack spec points at a built object, e.g. packs.flight_v1:FLIGHT_V1")
-    return obj.build() if hasattr(obj, "build") else obj
+    mat = obj.build() if hasattr(obj, "build") else obj
+    if not isinstance(mat, SpecimenSet):
+        # Anything else skipped SpecimenSet validation (clean and defective
+        # material both present), and would crash later with exit 1, the same
+        # code as a finding.
+        raise AssayError(
+            f"{spec!r} names a {type(mat).__name__}, not a Pack or SpecimenSet")
+    return mat
+
+
+def _rubric(spec: str):
+    """A --rubric must name a real Rubric. A look-alike object never went
+    through Rubric validation (no checkpoints, duplicate ids) and a rubric with
+    nothing in it reports clean on every gate."""
+    from .model import Rubric
+    obj = load(spec)
+    if not isinstance(obj, Rubric):
+        raise AssayError(
+            f"{spec!r} names a {type(obj).__name__}, not a Rubric. Build it "
+            "with deadcheck.model.Rubric so its invariants are checked.")
+    return obj
 
 
 def _cmd_calibrate(args) -> int:
@@ -75,7 +96,7 @@ def _cmd_assay(args) -> int:
     from .calibration import calibrate, earned
     from .report import markdown
     mat = _material(args.pack)
-    rubric = load(args.rubric)
+    rubric = _rubric(args.rubric)
     a = run(rubric, mat)
     print(markdown(a))
     cal = calibrate(mat)
@@ -100,7 +121,7 @@ def _cmd_attack(args) -> int:
                 f"{args.evasions!r} does not name a sequence of Evasion "
                 "objects, e.g. packs.flight_v1:EVASIONS")
         evasions = evasions + extra
-    rep = attack(load(args.rubric), _material(args.pack), evasions,
+    rep = attack(_rubric(args.rubric), _material(args.pack), evasions,
                  max_combined=args.max_combined)
     print(rep.summary())
     return 0 if rep.held else 1
@@ -112,7 +133,7 @@ def _cmd_certify(args) -> int:
     from .calibration import calibrate
     from .certificate import certify
     mat = _material(args.pack)
-    rubric = load(args.rubric)
+    rubric = _rubric(args.rubric)
     out = pathlib.Path(args.out)
     p = certify(out, rubric, mat, run(rubric, mat), calibrate(mat),
                 attack(rubric, mat, GENERIC_EVASIONS, max_combined=2),
@@ -129,7 +150,7 @@ def _cmd_power(args) -> int:
     from .assay import run
     from .power import power
     mat = _material(args.pack)
-    rep = power(run(load(args.rubric), mat))
+    rep = power(run(_rubric(args.rubric), mat))
     print(rep.summary())
     return 0 if rep.ok else 1
 
@@ -138,7 +159,7 @@ def _cmd_ratchet(args) -> int:
     from .assay import run
     from .ratchet import capability, compare, load as load_baseline, save
     mat = _material(args.pack)
-    rubric = load(args.rubric)
+    rubric = _rubric(args.rubric)
     a = run(rubric, mat)
     if args.write:
         save(capability(a, mat), args.baseline)
@@ -236,6 +257,15 @@ def main(argv: list[str] | None = None) -> int:
         # A refusal is the product. Print it plainly and exit nonzero rather
         # than dumping a traceback that buries the sentence that matters.
         print(f"deadcheck: {exc}", file=sys.stderr)
+        return 2
+    except Exception:                                # noqa: BLE001
+        # Exit 1 means "found something" on attack, power, ratchet, recompute
+        # and registry. A crash must not share it, or CI reads a bug in the
+        # tool, or in a rubric, as a finding. Keep the traceback, exit 2.
+        import traceback
+        traceback.print_exc()
+        print("deadcheck: internal error (above). This is a crash, not a "
+              "finding; exit 2.", file=sys.stderr)
         return 2
 
 
