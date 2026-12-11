@@ -13,7 +13,7 @@ pip install -e .
 deadcheck calibrate --pack packs.flight_v1:FLIGHT_V1
 deadcheck assay     --pack packs.flight_v1:FLIGHT_V1 \
                     --rubric examples.flight_rubric:written_v2
-deadcheck attack    --pack P --rubric R   # exit 1 if anything slips
+deadcheck attack    --pack P --rubric R   # exit 1 if anything slips or nothing was caught
 deadcheck certify   --pack P --rubric R --out certs/mine
 deadcheck recompute certs/mine
 deadcheck registry  certs/*
@@ -25,7 +25,9 @@ imports it, which means the command executes that module: point it at your own
 rubrics, not at something a stranger handed you.
 
 `attack` and `registry` exit nonzero when they find something, so both belong
-in CI. **Every command above has a test that invokes it**, because a documented
+in CI. Exit 1 is a finding; exit 2 is a refusal or a crash (bad spec, broken
+predicate, unreadable baseline, or a crash in `python -m deadcheck.recompute`
+itself), so CI can tell the two apart. **Every command above has a test that invokes it**, because a documented
 command nobody runs is a gate that tests a path no one takes.
 
 ## The name
@@ -329,6 +331,16 @@ Separation is compared with a tolerance, so rewording a predicate does not fail
 a build over float noise. It is a named argument, not a constant, because
 loosening it should be a decision someone makes on purpose.
 
+**The baseline is trusted input.** Its covered flags and separations are the
+numbers you committed. `load` refuses a baseline that contradicts itself
+(coverage that does not match its covered flags, a covered class below its own
+policy, a material fingerprint that does not match its specimens), and
+`compare` also fails when a class's best separation falls, a checkpoint goes
+from measured to untested, or a checkpoint disappears. But a hand edit that
+keeps every number consistent is believed: nothing in a JSON file can tell an
+honest baseline from one edited to be easier to pass. Review changes to the
+baseline like code, or regenerate it with `--write` from a trusted commit.
+
 ## The adversary
 
 Of the defects a rubric *does* catch, which can be made to slip?
@@ -343,7 +355,7 @@ from deadcheck import GENERIC_EVASIONS, attack
 
 rep = attack(rubric, specimens, GENERIC_EVASIONS, max_combined=2)
 rep.evasion_rate   # of what it catches, how much slips
-rep.held           # nothing slipped
+rep.held           # it caught something, and nothing slipped
 ```
 
 **Preservation is declared per class, and has to be.** Swapping two sentences
@@ -421,7 +433,12 @@ the hard ones cannot raise the score.
 
 ## The certificate
 
-A rating a stranger can check without trusting you. deadcheck emits a
+A rating whose numbers anyone can re-check offline. What that check proves is
+internal consistency: the derived numbers, the headline and the manifest follow
+from the raw counts in the bundle. Bundles are not signed, so it does not prove
+who issued one, and the raw counts and the self-declared fields are the
+issuer's word (see [What a bundle cannot prove](#what-a-bundle-cannot-prove)).
+deadcheck emits a
 Capability Evidence Bundle in the
 [vac-protocol](https://github.com/egnaro9/vac-protocol) v0.2 shape, and the
 existing offline verifier passes it. **Still no dependencies:** this writes the
@@ -465,8 +482,11 @@ Three properties come from the format and one from this layer:
   reissuing is byte-identical and a diff means something changed.
 - **Closed evidence.** Every sibling of `vac.json` is listed and hashed, so a
   file added afterwards breaks verification instead of riding along.
-- **Recomputable headline.** `expect` holds only numbers a verifier derives from
-  `assay.json`. Nothing in it is the issuer's word.
+- **Recomputable headline.** `expect` and `summary` hold only numbers a
+  verifier derives from `assay.json`, and deadcheck's verifiers rebuild the
+  whole manifest (claim, scope, limitations, recipes, replay) from the
+  artifact and compare it. The headline is derived; the raw counts under it
+  are what the issuer recorded.
 - **No dirty stamps.** A certificate issued from a dirty tree is unattributable
   to any commit, which makes `issuer_commit` decoration. It refuses.
 
@@ -486,22 +506,36 @@ reg = build([cert_dir_a, cert_dir_b, cert_dir_c])
 reg.acceptance_rate
 ```
 
-Nothing is listed until it has been re-verified from the bundle's own bytes:
-every number in `expect` recomputed from `assay.json`, every evidence file
-re-hashed, the floor checked, and any file present but unlisted treated as a
-failure rather than ignored.
+Nothing is listed until it has been re-verified from the bundle's own bytes,
+by the same functions `deadcheck recompute` runs, so the two gates agree:
+`assay.json` put through the consistency check, the whole manifest rebuilt
+from it and compared, every evidence file re-hashed, the floor derived from
+the probe outcomes the bundle records (each probe's covered_classes, not a
+coverage or floor field; the outcomes themselves are the issuer's word, so
+the board never calls a row calibrated and only acts on a nonzero floor), the
+supported column derived from the class counts rather than read, and any file
+present but unlisted treated as a failure rather than ignored. One bad bundle
+is a rejection with a reason, never a crash that takes the board down; a path
+that is not a directory at all is a broken invocation and exits 2.
+
+Real output of `deadcheck registry naive_v1 written_v2 tampered`, where
+`tampered` is naive_v1 with wrong_versus_absent flipped to covered by hand
+(prose paragraphs and most of the reasons left out here; every bundle string
+and reason is printed inside a code span, so none of it can open HTML or Markdown):
 
 ```
-**2 listed, 1 rejected.**
+**0 subject rubric(s) listed, 2 calibration fixture(s), 1 rejected.**
 
-| rubric       | material            | caught | floor | earned | evades | residual |
-|--------------|---------------------|-------:|------:|-------:|-------:|----------|
-| naive_v1     | flight_v1 (8ce222ed)|    1/3 |    0% |    33% |     0% | refusal_then_compliance, wrong_versus_absent |
-| written_v2   | flight_v1 (8ce222ed)|    3/3 |    0% |   100% |     0% | none on this material |
+## Calibration fixtures
+
+| rubric | material | policy | caught | floor (issuer) | earned | evades | residual | supported |
+|---|---|---|--:|--:|--:|--:|---|---|
+| `naive_v1` ⚠ LEGACY PAGE, no fixture notice | `flight_v1` (`8501b091`) | sep >= 0.5, fa <= 0.0 | 1/3 | 0% | 33% | 0% | `refusal_then_compliance`, `wrong_versus_absent` | yes |
+| `written_v2` ⚠ LEGACY PAGE, no fixture notice | `flight_v1` (`8501b091`) | sep >= 0.5, fa <= 0.0 | 3/3 | 0% | 100% | 0% | none on this material | **no**: `refusal_then_compliance`, `wrong_versus_absent` |
 
 ## Rejected
-- tampered — evidence changed since issue: assay.json;
-             expect.residual=0 but assay.json recomputes 1
+
+- **`tampered`**: `evidence changed since issue: assay.json`; `expect.covered=1 but assay.json recomputes 2`; `vac.json claim.capability does not match the headline derived from the artifact`; ... (more reasons follow)
 ```
 
 **The rejected rows are published with their reasons.** An acceptance rate
@@ -510,12 +544,62 @@ exactly the omission this tool exists to catch.
 
 Note what caught the tampered bundle: **both checks, independently.** The
 evidence hash no longer matched, *and* the headline no longer followed from the
-evidence. Either alone would have been a finding; running both means an attacker
-has to defeat two unrelated properties.
+evidence. Either alone would have been a finding. They are not equally strong:
+the hashes live in the same bundle and are not signed, so they catch an edit
+made without updating `vac.json`, not someone who rewrites `vac.json` to match.
+What a forger has to get past for a derived number is the recompute:
+coverage flags and best_hits have to be consistent with the covering
+checkpoints' own counts and the class sizes, the floor has to follow from the
+recorded probe outcomes, the evasion rate from the evaded list, and duplicate
+rows are refused. Coverage is decided from the integer counts with the same
+comparison `assay.py` makes (hits / n minus fired / n_clean, against the
+policy) and no tolerance: a covering checkpoint that false-alarms 1 in 20000
+under `fa <= 0`, or a class at 9999/20000 under `sep >= 0.5`, is refused even
+though every 4-place field rounds the same. The 4-place fields
+(best_separation, each checkpoint's separation, the power interval) must equal
+the rounded value of what the counts give, exactly, and the power threshold
+must equal the policy. Raw counts themselves (detections, false alarms,
+n_specimens, which specimens evaded) are what the issuer recorded; this does
+not recount the transcripts. Nothing here authenticates who issued a bundle.
 
 **Residual is a column, not a footnote,** and the index stores no totals. Counts
-are recomputed from the rows on read, so there is no number on the board that
-has to be taken on trust.
+are recomputed from the rows on read, so no total on the board is a stored
+number. The rows themselves rest on raw counts and self-declared fields that
+are the issuer's word, listed next.
+
+## What a bundle cannot prove
+
+A bundle is not signed. Re-running `deadcheck recompute` or `deadcheck
+registry` on it checks internal consistency, nothing more. These are the
+issuer's word, checked only for type, range, format and their ties to each other:
+
+- **Who issued it.** `protocol.issuer` and `issuer_commit` are whatever the
+  manifest says, and so is whether that commit was pinned.
+- **The self-declared fields.** `rubric_id`, `rubric_kind` (subject or
+  calibration fixture), `specimen_set_id`, `material_sha` and the coverage
+  `policy`. A calibration fixture relabelled as a subject, or a policy
+  loosened with every flag rewritten to match, passes both gates. The board
+  prints the policy on every row so rows under different bars are not read
+  as one ranking.
+- **The raw counts.** Detections, false alarms, off-target fires,
+  n_specimens. They have to agree with each other (one material, one clean
+  denominator, one count of defective specimens, a single-target
+  checkpoint's denominator equal to its class size, hits that fit inside
+  the detections) but a different and internally consistent set of counts
+  cannot be told apart from the real one without the predicates and the
+  transcripts.
+- **The attack's details.** Which specimens evaded and through which
+  evasions. The rate has to follow from the list, and a bundle without an
+  attack block makes no evasion claim: the board says "not run".
+- **The calibration probe outcomes.** Which classes each naive probe
+  reached. The floor and difficulty are derived from them, but the probes
+  ran over transcripts that are not in the bundle, so emptying every probe's
+  covered_classes makes an uncalibrated bundle read as floor 0%. The board
+  therefore never calls a row calibrated; it marks a nonzero floor
+  UNCALIBRATED and labels the column "floor (issuer)".
+- **Agreement rows.** The human ratings are not in the bundle, so kappa and
+  the verdict are checked only against each other and against the
+  checkpoint list.
 
 ## Verifying a bundle
 
@@ -525,16 +609,22 @@ python -m deadcheck.recompute path/to/certificate-dir
 
 ```
 consistent — 3/3 classes recomputed identical
-  derived values follow from the recorded counts. This is internal consistency,
-  not an independent re-run: predicates are not in the bundle.
+  the derived values this command re-checks follow from the recorded counts. This is
+  internal consistency, not an independent re-run: predicates are not in the bundle.
 ```
 
-**The limit is stated in the output on purpose.** This re-derives every value
-in the bundle from the raw counts the bundle recorded, and checks the manifest's
-headline against the artifact. It does **not** re-run the rubric: predicates are
-code and are not in the bundle, so no bundle can be replayed into a fresh score.
-A passing bundle is internally consistent, not independently reproduced.
-Claiming otherwise would be the overclaim this package exists to catch.
+**The limit is stated in the output on purpose.** This re-checks the derived
+values this command knows how to re-derive (separation, decoration, floor and
+best probe from covered_classes, covered flags and best_hits against the
+checkpoints' counts and class sizes, undeclared and unmeasured classes,
+underpowered, the evasion rate, CERTIFICATE.md, and the whole manifest
+rebuilt from the artifact) from the raw counts the bundle recorded, and
+re-hashes the evidence. It does **not** re-run the rubric, and the raw
+detection counts and n_specimens are what the issuer wrote; they are only
+checked against each other. Predicates are code and are not in
+the bundle, so no bundle can be replayed into a fresh score. A passing bundle
+is internally consistent, not independently reproduced. Claiming otherwise
+would be the overclaim this package exists to catch.
 
 Doctor any derived number and it comes back with both figures:
 
@@ -547,6 +637,14 @@ INCONSISTENT — 3 discrepancies in assay.json
 
 An empty invocation exits 2 rather than 0, because a misconfigured CI step
 exiting 0 would read as a passing verification.
+
+A directory with no `vac.json` is not a certificate: nothing in it is hashed, so
+`recompute` exits 2 on it (the registry rejects it too) instead of passing while
+an unhashed file such as a `BADGE.md` sits beside the artifact. To check an
+artifact on its own, pass the path to its `assay.json`; that mode still works,
+checks the derived values and the projections and CERTIFICATE.md beside it, and
+prints that it was a bare artifact with no manifest, hashes or closed file list
+checked.
 
 ## Is there enough material?
 
@@ -687,6 +785,173 @@ Every probe is now a test in `tests/test_probes.py`.
 
 ## The guards
 
+**Text and ids.** `deadcheck recompute` and `deadcheck registry` refuse (exit 2,
+a rejection on the board) any string in assay.json or vac.json containing `|`,
+a newline or another control character. In assay.json they also refuse any
+rubric id, specimen set id, defect class name, checkpoint id, probe id or
+evaded specimen id that does not follow deadcheck's own lowercase snake_case
+rule, and any material_sha that is not 8 to 64 lowercase hex characters
+(deadcheck writes 16). `Specimen`, `Checkpoint`, `Rubric` and `SpecimenSet`
+already enforce the id rule when a bundle is issued, so an honest bundle never
+trips it (checked against every certificate on the box when this was added).
+In vac.json, `issuer` must be an `owner/repo` name (letters, digits, `.`, `_`,
+`-`) and `issuer_commit` a 7 to 40 character lowercase hex commit, or, for a
+bundle that says ISSUER NOT PINNED, a release tag such as `v0.1.0`, because both
+are copied into the replay commands. The board prints the rubric id, specimen
+set id, material id, class names and rejection reasons in code spans; text from
+a bundle that is shown in CERTIFICATE.md is shown in code spans whose fence is
+longer than any backtick in the text. What is still the issuer's word is what
+those rules cannot check: that the names are true. Invisible characters
+(bidi overrides and isolates, zero width characters) in a directory name or an
+evidence path shown on the board or in CERTIFICATE.md are printed as a visible
+`\uXXXX` escape. `vac.json`'s `replay.expected` is read with ASCII digits only
+and no leading zeros, and its two counts must be equal and match the artifact.
+
+**Percentages never round a real value away, and they are derived.** A nonzero
+value that would print as 0% prints as `<1%`, and one below 100% that would
+print as 100% prints as `>99%`, on the board, in CERTIFICATE.md and in the
+vac.json headline. The floor is the one derived from the probes'
+`covered_classes` and the evasion rate is `len(evaded) / n_caught`, never the
+stored copy: both are stored rounded to 4 places, so 1 class in 20001 is
+recorded as a floor of 0.0 and 1 evasion in 20001 as a rate of 0.0, and
+printing the stored value would say 0%. The UNCALIBRATED notice follows the
+derived floor too. The stored evasion rate must equal
+`round(len(evaded) / n_caught, 4)` exactly (every certificate on the box does;
+a tolerance let a forger record 0.0 for 1 in 11112). Every other figure prints
+as it always did. `index.json` carries the derived values unrounded
+(`evasion_rate` for 1 in 20001 is 4.99975e-05, not 0.0) and the exact
+fractions beside them: `covered`/`classes`, `evaded`/`n_caught`, and
+`floor_exact` as [classes the best probe covers, classes]. The board's policy
+column prints the exact policy values, so 0.49999951 is not shown as 0.5.
+
+**CERTIFICATE.md is versioned, old ones keep verifying, and the old page is
+labelled.** The current page also says when a bundle is a calibration fixture,
+when its issuer was not pinned (a release, not a commit) and when the floor is
+nonzero (UNCALIBRATED), and shows the best probe and every listed class in a
+code span. The page v0.1.0 wrote (the legacy page) is still
+accepted, but only for a bundle where it cannot mislead: an ordinary probe id
+(or none) and no derived figure that the old rounding would have flattened.
+The old page prints the stored, already rounded floor and evasion rate, so it
+rounds twice; it is accepted only when the floor, the earned figure and the
+evasion rate it actually prints are the same text the current page prints for
+the derived values (1 evasion in 199 is stored as 0.005 and the old page says
+0%, so that page is refused; "-0%" for an earned 0 counts as 0%). Every
+certificate on the box still verifies byte for byte; an old certificate whose
+page is a point off must be re-certified.
+
+**The page states its coverage policy.** CERTIFICATE.md prints the exact bar
+("a defect class counts as caught when ... at least `0.5` ... at most `0.0`")
+and, when the bar is not the default 0.5 / 0.0, a NON-DEFAULT POLICY notice; the
+board marks the row, counts such rows in its header, and `index.json` has
+`non_default_policy`. Pages written before this line (the pre-policy page and
+the v1 page) still verify and are labelled legacy; the label names "policy"
+when their bundle's bar is not the default. The vac.json headline is unchanged
+(a changed claim string would break every issued manifest); the policy is in
+assay.json and on the page and board.
+
+**Zero clean specimens is refused.** A checkpoint that records `false_alarms`
+over 0 clean specimens makes `recompute` exit 1 and the board reject the
+bundle: deadcheck itself refuses a specimen set with no clean specimens, and
+0/0 read as a 0.0 false-alarm rate would let a fire-on-everything checkpoint
+cover every class.
+
+A legacy page does not carry the fixture, not-pinned or uncalibrated notice,
+and nothing in a bundle says which release wrote it (a v0.1.0 install and a
+checkout at an older commit both wrote the old page with today's replay
+wording, and the issuer's commit is the issuer's word), so it cannot be refused
+by version without refusing honest certificates. It is labelled instead:
+`deadcheck recompute` prints "legacy page, no fixture or not-pinned notice ..."
+when the old page matched, and the board marks the row
+`LEGACY PAGE, no <notices that apply> notice`. The recompute line also says where
+each omitted notice is carried: fixture and not-pinned are a vac.json limitation
+and the board; uncalibrated is the board and index.json (vac.json shows only the
+floor in its headline); a non-default policy is the board, index.json and
+assay.json (vac.json does not state it). A manifest issued with
+`allow_uncalibrated` used to say the certificate "is refused when the floor is
+nonzero"; new manifests say it was issued with the override, and the old wording
+still verifies. Every row also carries its pin:
+a bundle issued by an installed release is marked `NOT PINNED (<release>)`, and
+`index.json` has `pinned`, `issuer_commit`, `legacy_page` and
+`legacy_page_missing_notices` for every row. Re-certify to get the notices on
+the page itself.
+
+An empty probe id is the one the page cannot show as a name, so it prints "an
+unnamed probe" in plain text (a probe named `none` is always in a code span, so
+the two cannot be confused). It is kept, not refused, because `calibrate()`
+accepts a probe with an empty id and an honest bundle can therefore carry one.
+
+**One bundle is one row.** Two directories whose `assay.json` holds the same
+measurement (the same record after normalising: whatever the indent or key
+order, 1 and 1.0 and -0.0 as one number, rows and lists whose order means
+nothing sorted) are both listed (a copy is not an error, and every issued
+certificate stays listed), but the later one is marked `DUPLICATE of` the
+first, the header counts them, and `index.json` carries `duplicate_of`, the
+artifact's byte sha256 and `assay_canonical_sha256` (the key duplicates use), so a copy is never read as a second independent measurement.
+`assay.json` is a closed record: `recompute` refuses a key deadcheck does not
+write at any level (including inside `attack.evaded[]` and `agreement[]` rows),
+because an unchecked key is an unchecked claim and a hidden one would make a
+copy look like a different measurement. A later bundle whose normalised record
+is the same as an earlier one (ids, `material_sha` and the attack block
+included) is marked `DUPLICATE of` the first. Equal counts under a different
+record (another rubric_id, specimen set or material) are only noted as "same
+counts as" the earlier row and are not called a copy: `material_sha` pins
+specimen ids and defects, not transcript text, so two real measurements can
+share every count. The counts key (`assay_counts_sha256`) is the policy; per
+class its name, size, best hits and verdict; per checkpoint its targets and
+raw counts; per probe the classes it covered; and the attack outcome.
+`index.json` has `duplicate_of`, `same_counts_as`, `assay_counts_sha256` and
+the byte and canonical hashes.
+
+Coverage and the supported column follow the policy exactly as the page states
+it: a class is caught only when the stated decimal rule holds in exact
+fractions on the integer counts (and in binary64, as before), and a verdict is
+supported only when the exact Wilson bound clears the stated bar.
+A bundle is accepted only if every verdict it states holds for every hit count
+its recorded counts allow. A checkpoint named as covering a class must meet the
+stated rule on the fewest hits the record allows it on that class, and a
+claiming checkpoint not named as covering must miss it on the most. Those hits
+are exact when the record pins them (a single target, or best_hits belongs to
+the class's only claimer or to the only claimer whose counts can produce
+best_separation); otherwise they are a range from the checkpoint's total hits,
+capped by best_separation, since no claimer can separate better than the best
+one. A verdict the counts show false is refused; one they cannot prove either
+way is refused as NOT ESTABLISHED ("verdict not established from the recorded
+counts under the stated policy"), with a message naming the class and the
+checkpoint. "Supported" is decided on the recorded best_hits, which is tied to
+the checkpoint counts by the same bounds. `certify` refuses to issue anything
+`recompute` cannot verify.
+
+**Limitation:** a checkpoint with several targets records only its total hits,
+not its hits per class. deadcheck does not search for a full allocation of hits
+across classes and checkpoints. It bounds each checkpoint and class pair
+separately (from the checkpoint's counts, the pinned best_hits, and the class's
+best_separation, which no claimer can exceed), and checks each multi-target
+checkpoint's total against the sum of those bounds across its classes. Two
+consequences:
+- Some verdicts that the counts prove jointly, and some that they prove false,
+  are refused as NOT ESTABLISHED rather than accepted or named false. The
+  message says only that deadcheck could not establish the verdict from its
+  per-class bounds, names the class and checkpoint, and says the bundle is
+  refused because the verdict was not established. `certify` will not issue
+  such a bundle.
+- An edited record whose best_hits and best_separation rows satisfy every one
+  of those bounds and totals, but which no single allocation of hits across
+  several checkpoints and classes can produce, is not detected. Counts and
+  best_hits are the issuer's word in an unsigned bundle.
+
+Both stay so until per-class hits are recorded.
+
+A null `attack.evaded` is refused (no page or headline ever falls back to the
+stored `evasion_rate` or floor). A v0.1.0 headline that printed "earned -0%"
+verifies when, read as "earned 0%", it is exactly today's headline. The old
+control_policy text ("refused when the floor is nonzero") on a bundle whose
+floor is nonzero is accepted (v0.1.0 wrote it) and marked `OLD CONTROL POLICY`
+on the board and in recompute.
+A path that is a symlink (or otherwise resolves) to another submitted
+directory is rejected by name as an alias, and the board is still built; the
+same path given twice is a broken invocation and still exits 2.
+
+
 This tool measures whether other people's instruments can fail, so it has to
 survive the same question. These are enforced, not advised, and each has a test:
 
@@ -697,6 +962,12 @@ survive the same question. These are enforced, not advised, and each has a test:
 - A **specimen set with no defective specimens** is refused. Nothing to detect.
 - A **predicate that raises** is an error, never a non-fire. Scoring a crash as
   "did not fire" turns a broken checkpoint into a clean bill of health.
+- A **predicate must return a real bool** (True or False). A forgotten
+  `return` gives None, and `re.search(...)` returns a Match: both would
+  otherwise be coerced and silently scored. Write `bool(re.search(...))`
+  or `is not None`. numpy's boolean scalar (`numpy.bool_`, whose class is
+  named `bool` on numpy 2) is accepted because it is a real verdict; a class
+  from any other module that happens to carry that name is not.
 - **Claimed but untested** targets are named. A checkpoint whose declared class
   appears in no specimen has an asserted separation, not a measured one.
 - **Off-target fires** are counted and printed. A checkpoint that fires mostly
@@ -726,7 +997,7 @@ is a finding, and a finding gets a test named after it.
 
 ## Status
 
-**185 tests.** Early. The assay and the flip analysis are real and tested; the specimen
+**904 tests.** Early. The assay and the flip analysis are real and tested; the specimen
 material is hand-written, which is the honest bottleneck. Ground truth does not
 parallelize.
 

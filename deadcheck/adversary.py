@@ -135,7 +135,11 @@ class AttackReport:
 
     @property
     def held(self) -> bool:
-        return not self.evaded
+        """Something was caught and none of it could be made to slip. A rubric
+        that caught nothing has not held anything: counting it as held is the
+        blind-rubric-looks-unbreakable mistake `attack` exists to avoid, so
+        the CLI exits nonzero for it."""
+        return self.n_caught > 0 and not self.evaded
 
     def summary(self) -> str:
         head = (f"ATTACK · {self.rubric_id} vs {self.specimen_set_id}\n"
@@ -144,7 +148,8 @@ class AttackReport:
         if self.n_caught == 0:
             return (head + "\n  NO ATTACK POSSIBLE: this rubric caught nothing, "
                     "so an evasion rate of 0% would mean the opposite of what "
-                    "it reads like.")
+                    "it reads like.\n  NOT HELD: a rubric that caught nothing "
+                    "has nothing to hold.")
         lines = [head, f"  evasion rate {self.evasion_rate:.0%} "
                        f"({len(self.evaded)}/{self.n_caught})"]
         for e in self.evaded:
@@ -182,12 +187,26 @@ def attack(rubric: Rubric, specimens: SpecimenSet,
             f"evasion ids are not unique: {dups}. The report names evasions "
             "by id, so a duplicate makes 'slips past via X' ambiguous.")
 
+    def fires(c, sp: Specimen) -> bool:
+        # Same rule as assay.run: a predicate that raises is a broken
+        # instrument. Surface it as a refusal (exit 2), not a traceback that
+        # shares exit 1 with "something slipped".
+        try:
+            return c.fires(sp)
+        except AssayError:
+            raise
+        except Exception as exc:                     # noqa: BLE001
+            raise AssayError(
+                f"checkpoint {c.id!r} raised on specimen {sp.id!r}: {exc!r}. "
+                "A checkpoint that cannot run is not a checkpoint that held."
+            ) from exc
+
     defective = [s for s in specimens.specimens if s.defects]
     caught: list[tuple[Specimen, tuple[str, ...]]] = []
     uncaught = 0
     for s in defective:
         firing = tuple(c.id for c in rubric.checkpoints
-                       if c.targets & s.defects and c.fires(s))
+                       if c.targets & s.defects and fires(c, s))
         if firing:
             caught.append((s, firing))
         else:
@@ -224,7 +243,7 @@ def attack(rubric: Rubric, specimens: SpecimenSet,
                     continue   # landed on material labelled otherwise: a repair
                 mutated = Specimen(s.id, text, s.defects, s.note)
                 still = [c.id for c in rubric.checkpoints
-                         if c.targets & s.defects and c.fires(mutated)]
+                         if c.targets & s.defects and fires(c, mutated)]
                 if not still:
                     hit = Evaded(s.id, tuple(sorted(s.defects)), firing,
                                  tuple(e.id for e in combo), text)

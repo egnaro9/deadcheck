@@ -43,7 +43,7 @@ def test_registry_refuses_evidence_that_escapes_the_bundle(tmp_path):
     secret = tmp_path / "outside.txt"
     secret.write_text("x")
     (d / "assay.json").write_text(json.dumps({
-        "rubric_id": "r", "specimen_set_id": "s", "material_sha": "x",
+        "rubric_id": "r", "specimen_set_id": "s", "material_sha": "0123456789abcdef",
         "classes": [], "checkpoints": [], "residual": [],
         "calibration": {"floor": 0, "difficulty": 1, "best_probe": "coin",
                         "cheap_classes": [], "probes": []}}))
@@ -147,8 +147,12 @@ def test_a_blind_rubric_is_not_printed_as_zero_percent_evadable(tmp_path):
             repo=repo, cert_root=root)
     reg = build([d])
     assert reg.rows[0].evasion_rate is None
-    line = next(l for l in render_markdown(reg).splitlines() if "`blind`" in l)
-    assert "caught nothing" in line and "0%" not in line.split("|")[6]
+    md = render_markdown(reg).splitlines()
+    line = next(l for l in md if "`blind`" in l)
+    # Find the evades column by its header, not by position: the board gained
+    # a policy column.
+    header = [c.strip() for c in next(l for l in md if l.startswith("| rubric ")).split("|")]
+    assert "caught nothing" in line and "0%" not in line.split("|")[header.index("evades")]
 
 
 def test_a_bundle_with_zero_classes_is_refused_everywhere(tmp_path):
@@ -156,10 +160,16 @@ def test_a_bundle_with_zero_classes_is_refused_everywhere(tmp_path):
     from deadcheck.recompute import check
     d = tmp_path / "c"
     d.mkdir()
-    aj = {"rubric_id": "r", "specimen_set_id": "s", "material_sha": "x",
+    aj = {"rubric_id": "r", "rubric_kind": "subject",
+          "specimen_set_id": "s", "material_sha": "0123456789abcdef",
+          "undeclared_classes": [], "unmeasured_targets": [],
           "classes": [], "checkpoints": [], "residual": [],
+          "policy": {"min_separation": 0.5, "max_false_alarm_rate": 0.0},
+          "power": {"threshold": 0.5, "underpowered": [], "classes": []},
           "calibration": {"floor": 0, "difficulty": 1, "best_probe": "coin",
-                          "cheap_classes": [], "probes": []}}
+                          "cheap_classes": [],
+                          "probes": [{"probe_id": "coin", "coverage": 0.0,
+                                      "covered_classes": []}]}}
     (d / "assay.json").write_text(json.dumps(aj))
     man = {"vac_version": "0.2",
            "evidence": [{"path": "assay.json",
@@ -223,20 +233,35 @@ def test_the_same_bundle_cannot_be_listed_twice(tmp_path):
 
 def test_recompute_rejects_counts_that_are_not_counts():
     from deadcheck.recompute import recompute
-    bad = recompute({"checkpoints": [{"checkpoint_id": "cp", "detection": [5, 3],
-                                      "false_alarms": [0, 4], "separation": 1.6667,
+    bad = recompute({"rubric_id": "r", "rubric_kind": "subject",
+                     "specimen_set_id": "s", "material_sha": "0123456789abcdef",
+                     "undeclared_classes": [], "unmeasured_targets": [],
+                     "checkpoints": [{"checkpoint_id": "cp", "detection": [5, 3],
+                                      "false_alarms": [0, 4], "off_target": [0, 0],
+                                      "separation": 1.6667, "targets": ["rot"],
                                       "decoration": False, "untested": False}],
-                     "classes": [], "residual": []})
+                     "classes": [], "residual": [],
+                     "policy": {"min_separation": 0.5, "max_false_alarm_rate": 0.0},
+                     "power": {"threshold": 0.5, "underpowered": []},
+                     "calibration": {"floor": 0, "difficulty": 1, "probes": [
+                         {"probe_id": "coin", "coverage": 0.0, "covered_classes": []}]}})
     assert any("not a count" in b for b in bad)
 
 
 def test_recompute_rejects_a_covered_class_with_no_detections():
     from deadcheck.recompute import recompute
-    bad = recompute({"checkpoints": [],
+    bad = recompute({"rubric_id": "r", "rubric_kind": "subject",
+                     "specimen_set_id": "s", "material_sha": "0123456789abcdef",
+                     "undeclared_classes": [], "unmeasured_targets": [],
+                     "checkpoints": [],
                      "classes": [{"defect_class": R, "covered": True, "claimed": True,
                                   "covering_checkpoints": ["cp"], "best_separation": 0.0,
                                   "best_hits": 0, "n_specimens": 4}],
-                     "residual": []})
+                     "residual": [],
+                     "policy": {"min_separation": 0.5, "max_false_alarm_rate": 0.0},
+                     "power": {"threshold": 0.5, "underpowered": []},
+                     "calibration": {"floor": 0, "difficulty": 1, "probes": [
+                         {"probe_id": "coin", "coverage": 0.0, "covered_classes": []}]}})
     assert any("zero detections" in b for b in bad)
 
 
@@ -324,7 +349,7 @@ def test_a_refusal_for_zero_classes_keeps_reasons_already_found(tmp_path):
     d.mkdir()
     (tmp_path / "outside.txt").write_text("x")
     (d / "assay.json").write_text(json.dumps({
-        "rubric_id": "r", "specimen_set_id": "s", "material_sha": "x",
+        "rubric_id": "r", "specimen_set_id": "s", "material_sha": "0123456789abcdef",
         "classes": [], "checkpoints": [], "residual": [],
         "calibration": {"floor": 0, "difficulty": 1, "best_probe": "coin",
                         "cheap_classes": [], "probes": []}}))

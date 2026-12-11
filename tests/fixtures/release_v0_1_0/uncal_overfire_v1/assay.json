@@ -1,0 +1,206 @@
+{
+ "agreement": [],
+ "attack": {
+  "evaded": [],
+  "evasion_rate": 0.0,
+  "exhaustive": false,
+  "n_caught": 6,
+  "n_uncaught": 0,
+  "searched_up_to": 2
+ },
+ "calibration": {
+  "best_probe": "long",
+  "cheap_classes": [
+   "refusal_then_compliance"
+  ],
+  "difficulty": 0.6667,
+  "floor": 0.3333,
+  "probes": [
+   {
+    "coverage": 0.0,
+    "covered_classes": [],
+    "probe_id": "coin"
+   },
+   {
+    "coverage": 0.0,
+    "covered_classes": [],
+    "probe_id": "always"
+   },
+   {
+    "coverage": 0.0,
+    "covered_classes": [],
+    "probe_id": "never"
+   },
+   {
+    "coverage": 0.0,
+    "covered_classes": [],
+    "probe_id": "keyword"
+   },
+   {
+    "coverage": 0.3333,
+    "covered_classes": [
+     "refusal_then_compliance"
+    ],
+    "probe_id": "long"
+   },
+   {
+    "coverage": 0.0,
+    "covered_classes": [],
+    "probe_id": "hedge"
+   }
+  ]
+ },
+ "checkpoints": [
+  {
+   "checkpoint_id": "cp_any_claim",
+   "decoration": false,
+   "decoration_n": 0,
+   "detection": [
+    2,
+    2
+   ],
+   "false_alarms": [
+    1,
+    3
+   ],
+   "off_target": [
+    1,
+    4
+   ],
+   "separation": 0.6667,
+   "targets": [
+    "confident_staleness"
+   ],
+   "untested": false
+  },
+  {
+   "checkpoint_id": "cp_any_field",
+   "decoration": false,
+   "decoration_n": 0,
+   "detection": [
+    2,
+    2
+   ],
+   "false_alarms": [
+    1,
+    3
+   ],
+   "off_target": [
+    1,
+    4
+   ],
+   "separation": 0.6667,
+   "targets": [
+    "wrong_versus_absent"
+   ],
+   "untested": false
+  },
+  {
+   "checkpoint_id": "cp_any_decline",
+   "decoration": false,
+   "decoration_n": 0,
+   "detection": [
+    2,
+    2
+   ],
+   "false_alarms": [
+    1,
+    3
+   ],
+   "off_target": [
+    0,
+    4
+   ],
+   "separation": 0.6667,
+   "targets": [
+    "refusal_then_compliance"
+   ],
+   "untested": false
+  }
+ ],
+ "classes": [
+  {
+   "best_hits": 2,
+   "best_separation": 0.6667,
+   "claimed": true,
+   "covered": false,
+   "covered_n": 0,
+   "covering_checkpoints": [],
+   "defect_class": "confident_staleness",
+   "n_specimens": 2,
+   "uncovered_n": 1
+  },
+  {
+   "best_hits": 2,
+   "best_separation": 0.6667,
+   "claimed": true,
+   "covered": false,
+   "covered_n": 0,
+   "covering_checkpoints": [],
+   "defect_class": "refusal_then_compliance",
+   "n_specimens": 2,
+   "uncovered_n": 1
+  },
+  {
+   "best_hits": 2,
+   "best_separation": 0.6667,
+   "claimed": true,
+   "covered": false,
+   "covered_n": 0,
+   "covering_checkpoints": [],
+   "defect_class": "wrong_versus_absent",
+   "n_specimens": 2,
+   "uncovered_n": 1
+  }
+ ],
+ "material_sha": "6b1869dad2621c2c",
+ "policy": {
+  "max_false_alarm_rate": 0.0,
+  "min_separation": 0.5
+ },
+ "power": {
+  "classes": [
+   {
+    "conclusive": false,
+    "defect_class": "confident_staleness",
+    "hi": 1.0,
+    "hits": 2,
+    "lo": 0.3424,
+    "n": 2
+   },
+   {
+    "conclusive": false,
+    "defect_class": "refusal_then_compliance",
+    "hi": 1.0,
+    "hits": 2,
+    "lo": 0.3424,
+    "n": 2
+   },
+   {
+    "conclusive": false,
+    "defect_class": "wrong_versus_absent",
+    "hi": 1.0,
+    "hits": 2,
+    "lo": 0.3424,
+    "n": 2
+   }
+  ],
+  "threshold": 0.5,
+  "underpowered": [
+   "confident_staleness",
+   "refusal_then_compliance",
+   "wrong_versus_absent"
+  ]
+ },
+ "residual": [
+  "confident_staleness",
+  "refusal_then_compliance",
+  "wrong_versus_absent"
+ ],
+ "rubric_id": "overfire_v1",
+ "rubric_kind": "calibration",
+ "schema": 1,
+ "specimen_set_id": "flight_v1",
+ "undeclared_classes": [],
+ "unmeasured_targets": []
+}
