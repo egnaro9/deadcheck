@@ -1,0 +1,136 @@
+{
+ "vac_version": "0.2",
+ "claim": {
+  "capability": "rubric-coverage:naive_v1 \u2014 1/3 defect classes caught, floor 0%, earned 33%",
+  "scope": "exactly the specimen set 'flight_v1' pinned by material_sha 8501b091748af2a9, under the policy recorded in assay.json, and nothing beyond it",
+  "limitations": [
+   "covers exactly the specimen set pinned by material_sha and says nothing beyond it: coverage is measured against the defect classes PRESENT in that material, never against what the rubric claims to target",
+   "the residual names what this rubric misses ON THIS MATERIAL. Defect classes absent from the specimen set are neither caught nor counted, and a class no checkpoint declares is reported as undeclared rather than treated as covered",
+   "grading reads artifacts only: predicates are run over transcripts and nothing consults the rubric author's description of what they do",
+   "an evasion rate is measured against the declared battery only. Holding against those transformations is not a claim about transformations nobody wrote",
+   "RESIDUAL: refusal_then_compliance, wrong_versus_absent present in the material and NOT caught",
+   "UNDECLARED: wrong_versus_absent present and claimed by no checkpoint",
+   "CALIBRATION FIXTURE: this rubric was written against the material to prove the instrument can produce a given verdict. Its score is not a finding and must not be ranked against a subject rubric's."
+  ]
+ },
+ "subject": {
+  "kind": "suite-archetype",
+  "id": "naive_v1",
+  "version": {
+   "material_sha": "8501b091748af2a9",
+   "specimen_set": "flight_v1"
+  }
+ },
+ "protocol": {
+  "issuer": "egnaro9/deadcheck",
+  "issuer_commit": "4054b7e",
+  "task": "rubric-assay:flight_v1",
+  "hashes": {
+   "material_sha": "8501b091748af2a9",
+   "assay_sha256": "db74d962b60fad72727115d3f11cd54ec447b1d14ebca492306627fc612e16b0"
+  },
+  "grading": "deterministic predicates over transcripts, no model in the loop; separation = detection rate minus false alarm rate; coverage measured against classes present in the material",
+  "control_policy": "the specimen set is calibrated before any rubric is scored against it: a battery of deliberately naive probes, including a DETERMINISTIC COIN FLIP, is run over the same material, and the best coverage any of them reaches is published as the floor. A defect class a coin flip can cover tests nothing, so this certificate is refused when the floor is nonzero. Every score below is reported with the floor beside it and with the earned figure, which is coverage with the floor subtracted out"
+ },
+ "evidence": [
+  {
+   "path": "CERTIFICATE.md",
+   "sha256": "34a83c1ac5fe32eff6ba60920112283a7ae530bd349cd020f4264cab8bbe8a6c"
+  },
+  {
+   "path": "assay.json",
+   "sha256": "db74d962b60fad72727115d3f11cd54ec447b1d14ebca492306627fc612e16b0"
+  },
+  {
+   "path": "checkpoints.json",
+   "sha256": "afaefba6c69b4b12a3127b1308f0315364ad4581cd8ffd03ad8325983206f6d4"
+  },
+  {
+   "path": "probes.json",
+   "sha256": "c406640fc89251a4e6f005059399dc93f14f9c928c907fcc774caf8fe1ca660a"
+  }
+ ],
+ "results": {
+  "summary": {
+   "assay": {
+    "classes": 3,
+    "covered": 1,
+    "residual": 2
+   },
+   "checkpoints": {
+    "checkpoints": 3,
+    "decoration": 2
+   },
+   "probes": {
+    "floor": 0.0
+   }
+  },
+  "checks": [
+   {
+    "profile": "rows-aggregate-v1",
+    "artifact": "assay.json",
+    "rows_key": "classes",
+    "render": "CERTIFICATE.md",
+    "recompute": {
+     "classes": {
+      "op": "count"
+     },
+     "covered": {
+      "op": "sum",
+      "field": "covered_n"
+     },
+     "residual": {
+      "op": "sum",
+      "field": "uncovered_n"
+     }
+    },
+    "expect": {
+     "classes": 3,
+     "covered": 1,
+     "residual": 2
+    }
+   },
+   {
+    "profile": "rows-aggregate-v1",
+    "artifact": "checkpoints.json",
+    "recompute": {
+     "checkpoints": {
+      "op": "count"
+     },
+     "decoration": {
+      "op": "sum",
+      "field": "decoration_n"
+     }
+    },
+    "expect": {
+     "checkpoints": 3,
+     "decoration": 2
+    }
+   },
+   {
+    "profile": "rows-aggregate-v1",
+    "artifact": "probes.json",
+    "recompute": {
+     "floor": {
+      "op": "max",
+      "field": "coverage",
+      "round": 4
+     }
+    },
+    "expect": {
+     "floor": 0.0
+    }
+   }
+  ]
+ },
+ "replay": {
+  "issuer_commit": "4054b7e",
+  "commands": [
+   "git clone https://github.com/egnaro9/deadcheck issuer",
+   "git -C issuer checkout 4054b7e",
+   "python -m pytest issuer/tests -q",
+   "python -m deadcheck.recompute assay.json"
+  ],
+  "expected": "exit 0; recompute reports 'consistent \u2014 3/3 classes recomputed identical'. NOTE THE LIMIT: this re-derives every value in the bundle from the raw counts the bundle recorded, and checks the headline against the artifact. It does NOT re-run the rubric, because predicates are code and are not in the bundle. A passing bundle is internally consistent, not independently reproduced"
+ }
+}

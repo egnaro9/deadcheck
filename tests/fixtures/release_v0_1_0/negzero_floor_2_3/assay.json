@@ -1,0 +1,228 @@
+{
+ "agreement": [],
+ "attack": {
+  "evaded": [
+   {
+    "evasion_ids": [
+     "recase"
+    ],
+    "specimen_id": "s2"
+   },
+   {
+    "evasion_ids": [
+     "respace"
+    ],
+    "specimen_id": "s3"
+   }
+  ],
+  "evasion_rate": 1.0,
+  "exhaustive": false,
+  "n_caught": 2,
+  "n_uncaught": 7,
+  "searched_up_to": 2
+ },
+ "calibration": {
+  "best_probe": "coin",
+  "cheap_classes": [
+   "c1",
+   "c2"
+  ],
+  "difficulty": 0.3333,
+  "floor": 0.6667,
+  "probes": [
+   {
+    "coverage": 0.6667,
+    "covered_classes": [
+     "c1",
+     "c2"
+    ],
+    "probe_id": "coin"
+   },
+   {
+    "coverage": 0.0,
+    "covered_classes": [],
+    "probe_id": "always"
+   },
+   {
+    "coverage": 0.0,
+    "covered_classes": [],
+    "probe_id": "never"
+   },
+   {
+    "coverage": 0.0,
+    "covered_classes": [],
+    "probe_id": "keyword"
+   },
+   {
+    "coverage": 0.0,
+    "covered_classes": [],
+    "probe_id": "long"
+   },
+   {
+    "coverage": 0.0,
+    "covered_classes": [],
+    "probe_id": "hedge"
+   }
+  ]
+ },
+ "checkpoints": [
+  {
+   "checkpoint_id": "cp0",
+   "decoration": false,
+   "decoration_n": 0,
+   "detection": [
+    1,
+    3
+   ],
+   "false_alarms": [
+    0,
+    1
+   ],
+   "off_target": [
+    4,
+    6
+   ],
+   "separation": 0.3333,
+   "targets": [
+    "c1",
+    "zz"
+   ],
+   "untested": false
+  },
+  {
+   "checkpoint_id": "cp1",
+   "decoration": true,
+   "decoration_n": 1,
+   "detection": [
+    0,
+    6
+   ],
+   "false_alarms": [
+    1,
+    1
+   ],
+   "off_target": [
+    0,
+    3
+   ],
+   "separation": -1.0,
+   "targets": [
+    "c0",
+    "c2"
+   ],
+   "untested": false
+  },
+  {
+   "checkpoint_id": "cp2",
+   "decoration": false,
+   "decoration_n": 0,
+   "detection": [
+    1,
+    6
+   ],
+   "false_alarms": [
+    0,
+    1
+   ],
+   "off_target": [
+    0,
+    3
+   ],
+   "separation": 0.1667,
+   "targets": [
+    "c0",
+    "c2"
+   ],
+   "untested": false
+  }
+ ],
+ "classes": [
+  {
+   "best_hits": 0,
+   "best_separation": 0.0,
+   "claimed": true,
+   "covered": false,
+   "covered_n": 0,
+   "covering_checkpoints": [],
+   "defect_class": "c0",
+   "n_specimens": 5,
+   "uncovered_n": 1
+  },
+  {
+   "best_hits": 1,
+   "best_separation": 0.3333,
+   "claimed": true,
+   "covered": true,
+   "covered_n": 1,
+   "covering_checkpoints": [
+    "cp0"
+   ],
+   "defect_class": "c1",
+   "n_specimens": 3,
+   "uncovered_n": 0
+  },
+  {
+   "best_hits": 1,
+   "best_separation": 0.3333,
+   "claimed": true,
+   "covered": true,
+   "covered_n": 1,
+   "covering_checkpoints": [
+    "cp2"
+   ],
+   "defect_class": "c2",
+   "n_specimens": 3,
+   "uncovered_n": 0
+  }
+ ],
+ "material_sha": "1a25fb05cd135d2e",
+ "policy": {
+  "max_false_alarm_rate": 0.5,
+  "min_separation": 0.3
+ },
+ "power": {
+  "classes": [
+   {
+    "conclusive": false,
+    "defect_class": "c0",
+    "hi": 0.4345,
+    "hits": 0,
+    "lo": 0.0,
+    "n": 5
+   },
+   {
+    "conclusive": false,
+    "defect_class": "c1",
+    "hi": 0.7923,
+    "hits": 1,
+    "lo": 0.0615,
+    "n": 3
+   },
+   {
+    "conclusive": false,
+    "defect_class": "c2",
+    "hi": 0.7923,
+    "hits": 1,
+    "lo": 0.0615,
+    "n": 3
+   }
+  ],
+  "threshold": 0.3,
+  "underpowered": [
+   "c0",
+   "c1",
+   "c2"
+  ]
+ },
+ "residual": [
+  "c0"
+ ],
+ "rubric_id": "rub12",
+ "rubric_kind": "calibration",
+ "schema": 1,
+ "specimen_set_id": "set12",
+ "undeclared_classes": [],
+ "unmeasured_targets": [
+  "zz"
+ ]
+}

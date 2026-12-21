@@ -22,11 +22,11 @@ class AssayError(ValueError):
     """Raised when the instrument itself is not sound enough to report a number."""
 
 
-_ID = re.compile(r"^[a-z0-9][a-z0-9_]*$")
+_ID = re.compile(r"[a-z0-9][a-z0-9_]*")
 
 
 def _check_id(kind: str, value: str) -> str:
-    if not _ID.match(value):
+    if not _ID.fullmatch(value):
         raise AssayError(
             f"{kind} id {value!r} must be lowercase snake_case. Ids end up in the "
             "report and in the residual row, so they are read by people.")
@@ -96,7 +96,28 @@ class Checkpoint:
             _check_id("defect class", t)
 
     def fires(self, specimen: Specimen) -> bool:
-        return bool(self.predicate(specimen.transcript))
+        verdict = self.predicate(specimen.transcript)
+        # A predicate that forgot its `return` gives None, and bool(None) would
+        # read as "did not fire" on every specimen: a broken instrument scored
+        # as a quiet one. Same reasoning as assay.run applies to one that
+        # raises. numpy's boolean scalar is accepted because it is a real
+        # verdict: its class is numpy.bool_, named "bool_" on numpy 1.x and
+        # "bool" on numpy 2.x, defined in module "numpy" either way. A random
+        # class that happens to carry one of those names is not accepted.
+        if isinstance(verdict, bool) or (
+                type(verdict).__module__ == "numpy"
+                and type(verdict).__name__ in ("bool_", "bool")):
+            return bool(verdict)
+        t = type(verdict)
+        # Module-qualified unless builtin, so a look-alike class named "bool"
+        # does not produce "returned bool ... not a bool".
+        shown = t.__qualname__ if t.__module__ == "builtins" else f"{t.__module__}.{t.__qualname__}"
+        raise AssayError(
+            f"checkpoint {self.id!r} returned {shown} on "
+            f"specimen {specimen.id!r}, not a bool. A predicate must return "
+            "True or False; anything else is a bug in the checkpoint. "
+            "re.search(...) returns a Match, not a bool: use "
+            "bool(re.search(...)) or `is not None`.")
 
 
 RUBRIC_KINDS = ("subject", "calibration")

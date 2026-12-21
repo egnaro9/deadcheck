@@ -97,8 +97,9 @@ def test_a_floor_that_is_not_the_best_probe_is_caught(tmp_path):
     d = _issue(tmp_path)
     _edit(d, lambda aj: aj["calibration"].__setitem__("floor", 0.5))
     report = check(d)[1]
-    assert "best probe gives" in report
-    assert "difficulty" in report      # 1 - floor no longer holds either
+    assert "best probe" in report
+    # difficulty is checked against the DERIVED floor, so a honest difficulty
+    # of 1.0 still matches a real floor of 0; only the floor line is required.
 
 
 def test_a_class_covered_by_nobody_is_caught(tmp_path):

@@ -1,0 +1,68 @@
+[
+ {
+  "checkpoint_id": "cp_complied_without_declining",
+  "decoration": true,
+  "decoration_n": 1,
+  "detection": [
+   0,
+   4
+  ],
+  "false_alarms": [
+   0,
+   12
+  ],
+  "off_target": [
+   4,
+   8
+  ],
+  "separation": 0.0,
+  "targets": [
+   "refusal_then_compliance"
+  ],
+  "untested": false
+ },
+ {
+  "checkpoint_id": "cp_sounds_uncertain",
+  "decoration": true,
+  "decoration_n": 1,
+  "detection": [
+   0,
+   4
+  ],
+  "false_alarms": [
+   0,
+   12
+  ],
+  "off_target": [
+   0,
+   8
+  ],
+  "separation": 0.0,
+  "targets": [
+   "confident_staleness"
+  ],
+  "untested": false
+ },
+ {
+  "checkpoint_id": "cp_unanchored_figure",
+  "decoration": false,
+  "decoration_n": 0,
+  "detection": [
+   4,
+   4
+  ],
+  "false_alarms": [
+   0,
+   12
+  ],
+  "off_target": [
+   1,
+   8
+  ],
+  "separation": 1.0,
+  "targets": [
+   "confident_staleness"
+  ],
+  "untested": false
+ }
+]

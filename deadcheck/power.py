@@ -79,8 +79,13 @@ class ClassPower:
         """The verdict survives its own interval: a covered class whose LOWER
         bound still clears the bar, or an uncovered class whose UPPER bound
         does not reach it."""
-        return self.lo >= self.threshold if self.covered \
-            else self.hi < self.threshold
+        from . import exact
+        floatwise = (self.lo >= self.threshold if self.covered
+                     else self.hi < self.threshold)
+        # And exactly against the stated bar: a bar set to the
+        # float bound must not read "supported" when the exact bound misses.
+        return floatwise and exact.conclusive(self.hits, self.n, self.covered,
+                                              self.threshold)
 
     @property
     def needed(self) -> int:
