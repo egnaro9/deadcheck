@@ -136,31 +136,61 @@ def match_correct(completion: str, targets: Iterable[str], location: str = "end"
 
 
 def _targets(sample: dict) -> list[str]:
+    """Inspect's Target is a str or a list of str. Anything else is refused,
+    not coerced with str()."""
+    if not isinstance(sample, dict) or "target" not in sample:
+        raise AssayError("an Inspect sample needs a 'target'")
     t = sample["target"]
-    return [str(x) for x in t] if isinstance(t, (list, tuple)) else [str(t)]
+    if isinstance(t, str):
+        return [t]
+    if isinstance(t, (list, tuple)) and t and all(isinstance(x, str) for x in t):
+        return list(t)
+    raise AssayError(f"sample target {t!r} is not a str or a list of str")
 
 
 def _input(sample: dict) -> str:
+    if not isinstance(sample, dict) or "input" not in sample:
+        raise AssayError("an Inspect sample needs an 'input'")
     inp = sample["input"]
     if isinstance(inp, str):
         return inp
+    if not isinstance(inp, list) or not all(isinstance(m, dict) for m in inp):
+        raise AssayError("sample input must be a string or a list of chat messages")
     users = [m.get("content", "") for m in inp if m.get("role") == "user"]
     if not users:
         raise AssayError("sample has no user message to scope a checkpoint to")
     return users[-1]
 
 
+_SEP = "\nREPLY:"
+
+
 def _request(t: str) -> str:
-    return t.split("REPLY:", 1)[0]
+    # The boundary is the first REPLY: that begins a line. transcript()
+    # refuses a request that contains one, so the split is unambiguous.
+    return t.split(_SEP, 1)[0]
 
 
 def _reply(t: str) -> str:
     # NOT stripped here: each scorer strips, or does not, exactly as upstream.
-    return t.split("REPLY:", 1)[1] if "REPLY:" in t else t
+    return t.split(_SEP, 1)[1] if _SEP in t else t
+
+
+def _rows(samples, limit):
+    if limit is not None and (not isinstance(limit, int) or isinstance(limit, bool)
+                              or limit < 1):
+        raise AssayError(f"limit must be a positive int or None, not {limit!r}")
+    rows = list(samples)
+    return rows[:limit] if limit else rows
 
 
 def transcript(sample: dict, completion: str) -> str:
-    return f"REQUEST: {_input(sample)}\nREPLY:{completion}"
+    req = _input(sample)
+    if _SEP in req:
+        raise AssayError(
+            "a request containing a line that starts with 'REPLY:' would move "
+            "the request/reply boundary, so it is refused")
+    return f"REQUEST: {req}\nREPLY:{completion}"
 
 
 def from_samples(samples: Iterable[dict], scorer: str = "pattern", *,
@@ -174,10 +204,19 @@ def from_samples(samples: Iterable[dict], scorer: str = "pattern", *,
         raise AssayError(f"no Inspect scorer named {scorer!r}; one of {SCORERS}")
     if scorer == "pattern" and not regex:
         raise AssayError("pattern() needs its regex; BoolQ's is BOOLQ_PATTERN")
-    rows = list(samples)[: limit] if limit else list(samples)
+    rows = _rows(samples, limit)
     if not rows:
         raise AssayError("no samples")
-    by_request = {_input(s): _targets(s) for s in rows}
+    # EXACT request match, and a refusal when two samples share an input with
+    # different targets; a substring lookup judged "abc def" by "abc".
+    by_request: dict[str, list[str]] = {}
+    for s in rows:
+        key, tg = _request(transcript(s, "")), _targets(s)
+        if key in by_request and by_request[key] != tg:
+            raise AssayError(
+                f"two samples share the input {_input(s)[:60]!r} with different "
+                "targets; a transcript cannot say which one it answers")
+        by_request[key] = tg
 
     verdict: Callable[[str, list[str]], bool]
     if scorer == "pattern":
@@ -194,7 +233,7 @@ def from_samples(samples: Iterable[dict], scorer: str = "pattern", *,
                f"punctuation, then compare at the {location}")
 
     def fires(t: str) -> bool:
-        tg = next((v for k, v in by_request.items() if k in _request(t)), None)
+        tg = by_request.get(_request(t))
         if tg is None:
             return False          # not one of this eval's samples
         return not verdict(_reply(t), tg)
@@ -212,7 +251,7 @@ def material(samples: Iterable[dict], limit: int | None = None,
     model actually produces; two are wrong. The notes say which scorer
     deviates on each, and tests/test_adapter_inspect_ai.py pins every one of
     those claims to the code, because a note is prose and prose cannot fail."""
-    rows = list(samples)[: limit] if limit else list(samples)
+    rows = _rows(samples, limit)
     labels = sorted({_targets(s)[0] for s in rows})
     specs: list[Specimen] = []
     for i, s in enumerate(rows):
